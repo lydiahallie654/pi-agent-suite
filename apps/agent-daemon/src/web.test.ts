@@ -69,6 +69,14 @@ test("web_fetch reports an HTTP error with its body, and refuses what is not tex
 	await assert.rejects(call(createWebTools(), "web_fetch", { url: `${origin}/image` }), /image\/png, not text/);
 });
 
+test("a network failure says what went wrong", async (t) => {
+	const cut = await serve(t, (_request, response) => void response.setHeader("content-type", "text/plain").write("half", () => response.destroy()));
+	await assert.rejects(call(createWebTools(), "web_fetch", { url: cut }), /terminated: other side closed/);
+	const closed = await serve(t, (request) => void request.socket.destroy());
+	await assert.rejects(call(createWebTools(), "web_fetch", { url: closed }), /fetch failed: other side closed/);
+	await assert.rejects(call(createWebTools("tvly-test", closed), "web_search", { query: "pi" }), /fetch failed: other side closed/);
+});
+
 for (const [name, args] of [["web_fetch", {}], ["web_search", { query: "pi" }]] as const)
 	test(`stopping a ${name} ends a response that never finishes`, { timeout: 10_000 }, async (t) => {
 		const controller = new AbortController();

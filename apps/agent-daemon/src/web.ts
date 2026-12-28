@@ -14,6 +14,11 @@ const markdown = new TurndownService({ headingStyle: "atx", codeBlockStyle: "fen
 /** 一次请求连同读完正文最多一分钟，免得不会结束的响应一直占着工具 */
 const deadline = (context: Context) => AbortSignal.any([AbortSignal.timeout(60_000), ...(context.abortSignal ? [context.abortSignal] : [])]);
 
+/** Node 的 fetch 只说 "fetch failed"，原因在 cause 里，而模型只看得到 message */
+function explain(error: Error & { cause?: NodeJS.ErrnoException }): never {
+	throw error.cause ? new Error(`${error.message}: ${error.cause.message || error.cause.code}`) : error;
+}
+
 /** 一次返回多少字符。pi-durable 按整行截断，压缩成一行的长页面会一个字都不剩，所以自己分段，并把它的上限放宽到碰不到 */
 const PAGE = 30_000;
 
@@ -27,13 +32,13 @@ const webFetch = defineTool({
 	replay: "safe",
 	outputLimits: { maxBytes: PAGE * 4, maxLines: PAGE * 2 },
 	execute: async ({ url, offset = 0 }, _api, context) => {
-		const response = await fetch(url, { signal: deadline(context) });
+		const response = await fetch(url, { signal: deadline(context) }).catch(explain);
 		const type = response.headers.get("content-type") || "text/html";
 		if (!/^text\/|[/+](json|xml|javascript)\b/i.test(type)) {
 			await response.body?.cancel();
 			throw new Error(`${response.url} is ${type}, not text`);
 		}
-		const { bytes, cut } = await read(response);
+		const { bytes, cut } = await read(response).catch(explain);
 		const text = decode(bytes, type);
 		const body = /html/i.test(type) ? markdown.turndown(text) : text;
 		const end = offset + PAGE;
@@ -78,7 +83,7 @@ const tavilySearch = (key: string, endpoint: string) =>
 				headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
 				body: JSON.stringify(args),
 				signal: deadline(context),
-			});
+			}).catch(explain);
 			if (!response.ok) throw new Error(`Search failed: ${response.status} ${await response.text()}`);
 			const { results } = (await response.json()) as { results: { title: string; url: string; content: string }[] };
 			const text = results.map((result) => `${result.title}\n${result.url}\n${result.content}`).join("\n\n");

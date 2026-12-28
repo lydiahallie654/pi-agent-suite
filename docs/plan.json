@@ -28,6 +28,6 @@
 		{ "id": "P1-3", "phase": 1, "what": "memory-core 召回：主题相关性过滤，衰减排序，实体关联补全，explain() 溯源", "exits": ["A1"], "needs": ["P1-1"] },
 		{ "id": "P1-4", "phase": 1, "what": "memory-core Dream：确定性去重，模型合并退役，每批一个事务并记录进度，中断后续跑不重复合并，preview/undo", "exits": ["A1", "A2"], "needs": ["P1-2"] },
 		{ "id": "P1-5", "phase": 1, "what": "memory-core Habits：由宿主计数，从跨会话的重复证据得出，随 Dream 更新", "exits": ["A1"], "needs": ["P1-4"] },
-		{ "id": "P1-6", "phase": 1, "what": "Phase 1 验收：A1 的端到端测试；A2 用真实子进程在合并途中 SIGKILL；并照方案把 Phase 2 拆成任务，含没有单独出口的 Vault 与 SecretRedactor", "exits": ["A1", "A2"], "needs": ["P1-3", "P1-5"] }
+		{ "id": "P1-6", "phase": 1, "what": "Phase 1 验收：A1 的端到端测试；A2 用真实子进程在合并途中 SIGKILL；并照方案把 Phase 2 拆成任务，含没有单独出口的 Vault、SecretRedactor 与 `suite.dream` 崩溃后自动续跑", "exits": ["A1", "A2"], "needs": ["P1-3", "P1-5"] }
 	]
 }

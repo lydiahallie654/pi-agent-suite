@@ -34,24 +34,26 @@ export function recall(store: MemoryStore, question: string, limit = 5, now = Da
 	const size = store.size();
 	question = ends(question, QUESTION_CHARACTERS);
 	const says = sayer(question);
-	const asked = subjects(question).map((word) => ({ word, all: store.saying(word) })).filter(({ all }) => all.size);
+	const asked = subjects(question)
+		.map((word): Asked => {
+			const all = store.saying(word);
+			return { word, all, weight: Math.log(1 + size / all.size) };
+		})
+		.filter(({ all }) => all.size);
 
 	const found: { id: number; matched: string[]; score: number; saidAt: number }[] = [];
 	for (const id of new Set(asked.flatMap(({ all }) => [...all]))) {
 		const memory = store.memory(id)!;
 		if (![...memory.terms, ...writtenNames(memory)].some(says)) continue;
 		const matched = asked.filter(({ all }) => all.has(id));
-		// The fewer memories say a word, the more it tells them apart.
-		const weight = matched.reduce((sum, { all }) => sum + Math.log(1 + size / all.size), 0);
 		const saidAt = store.evidence(id).at(-1)!.at;
 		const { halfLife, floor } = AGEING[memory.kind];
-		found.push({ id, matched: matched.map(({ word }) => word), saidAt, score: weight * (floor + (1 - floor) * 2 ** (-Math.max(0, now - saidAt) / halfLife)) });
+		found.push({ id, matched: matched.map(({ word }) => word), saidAt, score: weigh(matched) * (floor + (1 - floor) * 2 ** (-Math.max(0, now - saidAt) / halfLife)) });
 	}
 	found.sort((a, b) => b.score - a.score || b.saidAt - a.saidAt || b.id - a.id);
 	const recalled = found.slice(0, limit).map(({ id, matched, saidAt }): Recalled => ({ ...store.memory(id)!, saidAt, matched }));
-	const missing = asked.filter(({ word }) => !recalled.some(({ matched }) => matched.includes(word)));
-	if (recalled.length && recalled.length < limit && missing.length) {
-		const linked = link(store, recalled, missing, Math.max(RARE, size * RARE_SHARE));
+	if (recalled.length && recalled.length < limit) {
+		const linked = link(store, recalled, asked.filter(({ word }) => !recalled.some(({ matched }) => matched.includes(word))), Math.max(RARE, size * RARE_SHARE));
 		if (linked) recalled.push(linked);
 	}
 	return recalled;
@@ -59,19 +61,32 @@ export function recall(store: MemoryStore, question: string, limit = 5, now = Da
 
 /**
  * The memory that completes the answer by way of a name. "Which port does Hermes' database use" finds that Hermes keeps
- * its data in PostgreSQL; the port is in a memory about PostgreSQL that does not say Hermes. It has to say everything
- * the others leave open, and share a name with one of them that few memories say.
+ * its data in PostgreSQL; the port is in a memory about PostgreSQL that does not say Hermes. It shares a name with one
+ * of the others that few memories say, and says most of what those leave open.
  */
-function link(store: MemoryStore, recalled: readonly Recalled[], missing: readonly { word: string; all: Set<number> }[], rare: number): Recalled | undefined {
-	const complete = [...missing[0]!.all].filter((id) => missing.every(({ all }) => all.has(id)));
+function link(store: MemoryStore, recalled: readonly Recalled[], open: readonly Asked[], rare: number): Recalled | undefined {
+	let best: { id: number; matched: Asked[]; weight: number; via: string } | undefined;
 	for (const memory of recalled)
-		for (const name of namesIn(memory)) {
-			const all = store.saying(name);
-			const id = all.size <= rare ? complete.find((id) => all.has(id)) : undefined;
-			if (id !== undefined) return { ...store.memory(id)!, saidAt: store.evidence(id).at(-1)!.at, matched: missing.map(({ word }) => word), via: name };
+		for (const via of namesIn(memory)) {
+			const all = store.saying(via);
+			if (all.size > rare) continue;
+			for (const id of all) {
+				const matched = open.filter((asked) => asked.all.has(id));
+				const weight = weigh(matched);
+				if (weight > (best?.weight ?? 0)) best = { id, matched, weight, via };
+			}
 		}
-	return undefined;
+	return best && { ...store.memory(best.id)!, saidAt: store.evidence(best.id).at(-1)!.at, matched: best.matched.map(({ word }) => word), via: best.via };
 }
+
+/** A word asked about, and the memories that say it. */
+interface Asked {
+	word: string;
+	all: Set<number>;
+	/** The fewer memories say it, the more it tells them apart. */
+	weight: number;
+}
+const weigh = (matched: readonly Asked[]) => matched.reduce((sum, { weight }) => sum + weight, 0);
 
 /** The names a memory states: those of its terms it says itself, and those written in it. */
 const namesIn = (memory: Memory): string[] => [...memory.terms.filter((term) => memory.content.toLowerCase().includes(term.toLowerCase())), ...writtenNames(memory)];

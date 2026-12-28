@@ -29,7 +29,7 @@ Return only a JSON object {"memories": [...]}, with an empty list when there is 
 - a correction or a newer state of something in "records": the same, and "replaces", the list of ids of the records that no longer hold. Keep in "content" whatever else they said that still holds.
 - the same thing as a record, said again: only "same", the id of that record.
 
-"content" is one statement in the person's language that can be understood without the conversation, keeping names, numbers, paths and conditions exactly. "terms" is up to 8 short words or names for what it is about, with synonyms, each in English and Chinese. The memory comes back only when a later request uses one of them, so give those the person would use, and no word that would fit most statements.
+"content" is one statement in the person's language that can be understood without the conversation, keeping names, numbers, paths and conditions exactly. "terms" is up to 8 short words or names for what it is about, with synonyms, each in English and Chinese. The memory comes back only when a later request uses one of them, so give those the person would use, for a compound also the part it goes by ("Node.js" and "node"), and no word that would fit most statements.
 
 Example: {"memories":[{"message":12,"quote":"以后别用 yarn 了，都用 pnpm","kind":"preference","content":"装依赖一律用 pnpm，不用 yarn","terms":["依赖","dependencies","包管理器","package manager","pnpm"],"replaces":[3]},{"message":13,"quote":"提交信息写英文","same":8}]}`;
 

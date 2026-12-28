@@ -17,28 +17,38 @@ export function words(text: string): string[] {
 
 const SEGMENTER = new Intl.Segmenter("zh", { granularity: "word" });
 
-/** The words of a text, and the characters that are one by themselves: 猫 in 我的猫, which `words` gives only as part of a pair. */
-function said(text: string): Set<string> {
-	const alone = [...SEGMENTER.segment(text.normalize("NFKC"))].map(({ segment }) => segment).filter((segment) => CJK.test(segment) && [...segment].length === 1);
-	return new Set([...words(text), ...alone]);
-}
+/** Without what English writes at the end of a word: the 's of "what's", the n't of "don't", the s of "PRs". */
+const bare = (text: string) =>
+	text.normalize("NFKC").replaceAll("’", "'").replace(/n't\b|'(?:s|m|d|ll|re|ve)\b/giu, " ").replace(/(?<=\b[A-Z]{2,})s\b/gu, "");
 
-/** What a text may be about: what it says, less the words any text may have. */
-export const subjects = (text: string): string[] => [...said(text)].filter((word) => !COMMON.has(word));
+/** The words of a text as they stand, Chinese as the dictionary divides it. */
+const tokens = (text: string) => [...SEGMENTER.segment(bare(text))].flatMap(({ segment }) => (CJK.test(segment) ? segment.toLowerCase() : words(segment)));
 
-/** Whether a text says a term, in any of its English forms: "deploying the invoices" says "deploy" and "invoice". */
+/** What a text may be about: its words and what full-text search has for them, less those any text may have. */
+export const subjects = (text: string): string[] => [...new Set([...tokens(text), ...words(bare(text))])].filter((word) => !everyday(word));
+
+/** 不要 and 我的 are as everyday as the characters they are made of. */
+const everyday = (word: string) => COMMON.has(word) || (CJK.test(word) && [...word].every((character) => COMMON.has(character)));
+
+/**
+ * Whether a text says a term: every word of it, in any English form and wherever it stands. 数据库的端口 says 数据库端口,
+ * and "deploying the invoices" says "deploy invoice", but 今天天气 does not say 天天.
+ */
 export function sayer(text: string): (term: string) => boolean {
-	const all = said(text);
-	const stems = new Set(subjects(text).map(stem));
+	const said = new Set(tokens(text));
+	const stems = new Set([...said].filter((word) => !COMMON.has(word)).map(stem));
 	return (term) => {
-		const wanted = words(term);
-		return wanted.some((word) => !COMMON.has(word)) && wanted.every((word) => (COMMON.has(word) ? all.has(word) : stems.has(stem(word))));
+		const wanted = tokens(term);
+		return wanted.some((word) => !COMMON.has(word)) && wanted.every((word) => (COMMON.has(word) ? said.has(word) : stems.has(stem(word))));
 	};
 }
 
 /** The same for the common forms of an English word, though not always a word itself; full-text search has its own. */
 const stem = (word: string) =>
-	word.replace(/(?<=[a-z]{2}[^aeiou])(?:ies|ie|y)$|(?<=[a-z]{3})(?:es|ed|ing|e|(?<!s)s)$/u, "").replace(/([a-z])\1$/u, "$1");
+	word
+		.replace(/(?<=x|ch|sh|ss)es$|(?<=[a-z]{2}[^s])s$/u, "")
+		.replace(/(?<=[a-z]{2}[^aeiou])(?:ie|y)$|(?<=[a-z]{3})(?:ed|ing|e)$/u, "")
+		.replace(/([a-z])\1$/u, "$1");
 
 /** The beginning and the end of a text that is too long, such as a question with a whole log pasted into it. */
 export function ends(text: string, most: number): string {
@@ -50,12 +60,12 @@ export function day(at: number): string {
 	return new Date(at - new Date(at).getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
 }
 
-/** Words that say nothing of what a text is about. From pi-memory-evolution, see LICENSE-pi-memory-evolution, with "new" added and "go" left out, which is a language too. */
+/** Words that say nothing of what a text is about. From pi-memory-evolution, see LICENSE-pi-memory-evolution, with "new", "pm" and what is left of can't and won't added, and "go" left out, which is a language too. */
 const COMMON = new Set(
 	`的 了 是 在 有 没 没有 无 还 也 都 很 就 对 把 被 给 让 跟 和 与 或 及 从 到 用 要 会 能 可 可以 能够 能不能 不能 不会 不 别 吗 呢 吧 啊 呀 哦 嗯 我 你 您 他 她 它 我们 你们 他们 自己 这 那 这个 那个 这些 那些 这里 那里 这样 那样
 	什么 哪 哪个 哪些 哪里 哪儿 谁 为什么 怎么 怎样 怎么样 如何 多少 几 是否 是不是 有没有 现在 目前 当前 今天 明天 昨天 最近 刚才 当时 之前 以前 以后 然后 上次 下次 时候 时间 但是 因为 所以 如果 以及 关于 相关 有关 其他 还有 还是 已经 应该 需要 想 知道 觉得
 	请 先 再 帮 帮我 帮忙 麻烦 告诉 看 看看 看下 查 一 一下 一个 个 下 些 点 里 上 中 来 去 做 弄 搞 说 问 讲 找 写 改 加 继续 接着 开始 完成 处理 检查 修改 修复 问题 事情 东西 内容 信息 具体 详细 情况 记得 记住 回忆 好 好的 行 谢谢
-	a an the and or but if of to in on at by for with from as into about over than then so not no nor without is are was were be been being am do does did done doing don't doesn't didn't can can't could should would will won't may might must have has had having
+	ca wo pm a an the and or but if of to in on at by for with from as into about over than then so not no nor without is are was were be been being am do does did done doing don't doesn't didn't can can't could should would will won't may might must have has had having
 	i i'm i've i'd me my mine we our us you your he she his her it its they them their this that these those there here what which who whom whose how why when where now current currently today tomorrow yesterday recently still again also just only any some all every each other another one ones
 	please help tell show give let know known remember remind recall look see check find get got new make made want need needs like going start continue resume work working use used using thing things something anything problem problems issue issues fix change changes write add ok okay yes thanks thank hi hello`.split(/\s+/u),
 );

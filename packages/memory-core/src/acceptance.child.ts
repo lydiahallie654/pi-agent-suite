@@ -53,8 +53,8 @@ async function flow(): Promise<void> {
 
 	// Dream, then a habit, then back to what there was.
 	const before = store.export();
-	const run = await dream(store, scripted(({ groups }) => ({
-		operations: [{ merge: groups[0].records.map((record: any) => record.id), kind: "preference", content: "提交信息写英文，一句话" }],
+	const run = await dream(store, scripted(({ records }) => ({
+		operations: [{ merge: records.map((record: any) => record.id), kind: "preference", content: "提交信息写英文，一句话" }],
 	})), never);
 	assert.deepEqual(recall(store, "提交信息怎么写").map(({ content }) => content), ["提交信息写英文，一句话"]);
 	const again = store.addMessage({ session: "s3", entry: "3.0", at: START + 20 * DAY, text: "提交信息老规矩" });
@@ -82,8 +82,11 @@ async function dreamAtOnce(file: string, stop: boolean): Promise<void> {
 		}
 		retire(...args);
 	};
-	const mergePairs = scripted(({ groups }) => ({
-		operations: groups.map(({ records }: any) => ({ merge: records.map((record: any) => record.id), kind: "fact", content: records.map((record: any) => record.content).join(" + ") })),
+	const mergePairs = scripted(({ records }) => ({
+		operations: records.flatMap((host: any) => {
+			const port = records.find(({ content }: any) => content === host.content.replaceAll("host", "port"));
+			return port && port !== host ? [{ merge: [host.id, port.id], kind: "fact", content: `${host.content} + ${port.content}` }] : [];
+		}),
 	}));
 	writeSync(1, JSON.stringify(await dream(store, mergePairs, never)));
 }

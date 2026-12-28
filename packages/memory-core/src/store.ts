@@ -328,7 +328,7 @@ export class MemoryStore {
 				.prepare(
 					`WITH results AS (SELECT replaced_by FROM memories WHERE retired_in = ?1)
 					SELECT max(retired_in) AS later FROM memories JOIN dreams ON dreams.id = retired_in AND undone_at IS NULL
-					WHERE retired_in > ?1 AND (memories.id IN results OR replaced_by IN results)`,
+					WHERE retired_in > ?1 AND (memories.id IN results OR replaced_by IN (SELECT id FROM memories WHERE made_in = ?1))`,
 				)
 				.get(dream)!;
 			if (later) throw new Error(`Dream ${later} built on what Dream ${dream} did: undo Dream ${later} first`);
@@ -347,6 +347,8 @@ export class MemoryStore {
 				this.db.prepare("UPDATE memories SET retired_at = NULL, replaced_by = NULL, retired_in = NULL WHERE id = ?").run(id);
 				this.index(id, content, terms);
 			}
+			// What this took back is not to be done again.
+			this.tidied(undone.flatMap((row) => [row.id as number, row.replaced_by as number]));
 			this.forgetMade(undone.filter((row) => row.made_in === dream).map((row) => row.id as number), restored.map(({ id }) => id));
 			const { kept } = this.db.prepare("SELECT count(*) AS kept FROM memories WHERE retired_in = ?1 AND made_in IS NOT ?1").get(dream)!;
 			return { restored: restored.length, kept: Number(kept) };

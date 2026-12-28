@@ -45,8 +45,8 @@ test("a Dream adds up what was said in different words, and undo takes the habit
 		allow: () => true,
 		complete: async (_model, _prompt, input) => {
 			assert.ok(++calls < 20, "asks without end");
-			const [group] = (JSON.parse(input) as { groups: { records: { id: number }[] }[] }).groups;
-			return { text: JSON.stringify({ operations: [{ merge: group!.records.map(({ id }) => id), kind: "preference", content: "提交信息写英文" }] }), usage };
+			const { records } = JSON.parse(input) as { records: { id: number }[] };
+			return { text: JSON.stringify({ operations: [{ merge: records.map(({ id }) => id), kind: "preference", content: "提交信息写英文" }] }), usage };
 		},
 	};
 	assert.deepEqual(habits(), []);

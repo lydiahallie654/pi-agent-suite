@@ -184,7 +184,7 @@ hook(ToolTask, {
 * **事务 `GoalDoc` + 物理工作区隔离**：
   * `GoalDoc`（存 `slug`、`status`、`priority`、`acceptanceCriteria`、`watermarks`、`lastAttemptAt`、`lastSuccessAt`）随对话记录在 `conversation.commit()` 中原子提交，消除双写撕裂。
   * 物理目录严格分区：`workspace/goals/<slug>/NOTES.md`（纯人写笔记，系统绝不覆盖）、`files/`（交付物原地生成，Hook 禁止写入日志/水印）、`hidden_files/`（日志 14 天轮转、草稿按需清理、水印长期保留）。
-* **多会话并发与原生接管**：主对话（`root`）保持轻快响应；耗时研究或独立 Goal 派生 Child Conversation / `defineTask` 并发执行，进度经 `pi.live` 实时暴露，结果自动回流主会话 `pi.inbox`，并使用自己的 entry kind（默认的 `pi.user` 会被记忆捕获当成用户本人的消息）。
+* **多会话并发与原生接管**：主对话（`root`）保持轻快响应；耗时研究或独立 Goal 派生 Child Conversation / `defineTask` 并发执行，进度经 `pi.live` 实时暴露，父会话不在前台等待子会话，否则急停中止父会话时会连带取消子会话的待批项；结果自动回流主会话 `pi.inbox`，并使用自己的 entry kind（默认的 `pi.user` 会被记忆捕获当成用户本人的消息）。
 * **两阶段 0-Token 主动巡检（`suite.proactive_sweep`）**：
   * **Phase 1（`preflight`，0 Token）**：检查 Kill Switch、安静时段、预算余额，对活跃 Goal 跑确定性探针 `probe({ cursor, now }) -> { changed, cursor?, summary? }`，`cursor` 存于 `GoalDoc.watermarks`；无增量直接 `rt.sleepUntil(nextWindow)` 休眠。
   * **Phase 2（`deliberate`，有增量才唤醒模型）**：结合 `memory-core` 记忆与 Habits，直接把调研报告或修复补丁写入 `files/`；外发/提交自动休眠等待 `ApprovalSignal`；无实质价值则静默更新水印不打扰。
@@ -224,7 +224,7 @@ POST /api/signals/approval    -> 校验登录态 + 参数摘要后，按 taskId 
 GET/POST /api/suite/*         -> 极简管理接口：goals、files、memory/dream、skills、freeze 开关
 ```
 
-**访问控制**：服务只监听 `127.0.0.1`，外网经 Tunnel / WireGuard 进入。用静态 token 登录换取 `HttpOnly` + `SameSite=Strict` cookie，全部 HTTP 接口与 WebSocket 握手都校验它（浏览器的 WebSocket 不能自带 `Authorization` 头）。前置了 Cloudflare Access 时，可由它代替登录。
+**访问控制**：服务只监听 `127.0.0.1`，外网经 Tunnel / WireGuard 进入；走 WireGuard 时由本机反向代理转发到该端口。用静态 token 登录换取 `HttpOnly` + `SameSite=Strict` cookie，全部 HTTP 接口与 WebSocket 握手都校验它（浏览器的 WebSocket 不能自带 `Authorization` 头）。前置了 Cloudflare Access 时，可由它代替登录。
 
 ---
 

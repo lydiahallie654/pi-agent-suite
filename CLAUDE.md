@@ -10,7 +10,7 @@
 
 1. **取任务**：`npm run loop -- next`，取 `ready` 里属于自己模块的第一个，任务说明以模块名开头。有 `external opinions to answer first` 就先处理：要改的开 PR，不采纳的写明理由，然后关掉 issue。自己的模块没有可做的就停下，告诉规划线程。
 2. **认领**：从最新 main 开分支，尽早开 draft PR，标题 `type(任务 id): 说明`。标题就是认领，别人的 `next` 会跳过它。
-3. **做**：先读 `docs/architecture.md` 里对应的章节（Phase 1 是第 3 节），任务只写了要点。先写会红的测试，再写实现。任务太大就在同一个 PR 里把 `plan.json` 拆细。
+3. **做**：先读 `docs/architecture.md` 里对应的章节（memory-core 是第 3 节，各扩展是第 4 节），任务只写了要点。先写会红的测试，再写实现。任务太大就在同一个 PR 里把 `plan.json` 拆细。
 4. **收尾**：`npm run check` 通过。同一个 PR 里把任务标 `done: true`；出口真的达成时写 `met`，内容是证明它的测试文件路径或 `https://` 链接。本阶段出口全部达成时，把 `phase` 加一。
 5. **自审**：CI 绿后标为 ready，用 `reviewer` subagent（`.claude/agents/reviewer.md`）评审，只给它 repo 和 PR 号。没有这个 agent 类型时，用通用 subagent 并让它先读那个文件。把它的结论原样发成 PR 评论，最后一行是裁定。`fail` 就修，然后对新 head 重审；核实属实的小问题也在合并前改掉，不留给后面的 PR；连续三次不过就停下找 Victor。
 6. **外部独立审查**：自审通过后向 `lydiahallie654` 请求 review，每个 PR 都要。那边用另一家的模型，说明见 [docs/external-review.md](docs/external-review.md)。她给的是独立意见，不做决定：逐条核实，对的就改，不采纳的写明理由，由作者会话裁定。每份 review 回一条 PR 评论，最后一行 `EXTERNAL <review id> answered`。改了代码就对新 head 重新自审，不需要等她再审或批准。自审通过 2 小时后仍没有意见就继续往下走。

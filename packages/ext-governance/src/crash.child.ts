@@ -17,10 +17,10 @@ function answersThenAsks() {
 	};
 }
 
-const opened = await open(home, replies, [defineExtension({ name: "sending", tools: [sendTool(home, async () => {
+const opened = await open(home, replies, [defineExtension({ name: "sending", tools: [sendTool(home, { then: async () => {
 	process.send!("sent");
 	if (hang) await new Promise(() => {});
-})] })]);
+} })] })]);
 const submission = await opened.go();
 const request = await waiting(opened);
 process.send!({ waiting: request });

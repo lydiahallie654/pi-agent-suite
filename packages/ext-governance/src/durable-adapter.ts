@@ -39,7 +39,10 @@ export function externalTool<P extends object, D extends JsonValue = JsonValue, 
 }
 
 export type GovernanceOptions = {
-	/** Tell the user that a call waits. False or a throw: it waits all the same, and the next wake tells again. */
+	/**
+	 * Tell the user that a call waits. False or a throw: it waits all the same, and the next wake tells again. Set a
+	 * timeout: until this settles, the call is not in `pending()` and cannot be stopped.
+	 */
 	readonly notify: (request: ApprovalRequest) => Promise<boolean>;
 };
 

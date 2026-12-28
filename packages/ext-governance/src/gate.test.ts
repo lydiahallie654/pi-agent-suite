@@ -2,11 +2,15 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test, type TestContext } from "node:test";
+import { test as nodeTest, type TestContext } from "node:test";
 import { defineExtension, defineTool, hook, ToolTask } from "@earendil-works/pi-durable";
+import { externalTool } from "./index.ts";
 import { answers, append, calls, context, eventually, lines, open, sendTool, waiting } from "./test-harness.ts";
 
 const HOUR = 60 * 60 * 1000;
+
+/** A gate that breaks mostly leaves something waiting for good: that has to fail, not hang. */
+const test = (name: string, run: (t: TestContext) => Promise<void>) => nodeTest(name, { timeout: 20_000 }, run);
 
 function temporary(t: TestContext): string {
 	const home = mkdtempSync(join(tmpdir(), "governance-"));
@@ -26,34 +30,36 @@ test("a tool without a level runs at once", async (t) => {
 	await opened.harness.close(context);
 });
 
-test("an external tool waits, and the answer decides", async (t) => {
-	const home = temporary(t);
-	const seen: string[] = [];
-	const told: unknown[] = [];
-	const model = [calls("send", { to: "bob" }), answers((text) => seen.push(text)), calls("send", { to: "ann" }), answers((text) => seen.push(text))];
-	const opened = await open(home, model, [sending(home)], { notify: async (request) => (told.push(request), true) });
-	const { harness, governance } = opened;
+for (const level of ["L2", "L3"] as const) {
+	test(`an ${level} tool waits, and the answer decides`, async (t) => {
+		const home = temporary(t);
+		const seen: string[] = [];
+		const told: unknown[] = [];
+		const model = [calls("send", { to: "bob" }), answers((text) => seen.push(text)), calls("send", { to: "ann" }), answers((text) => seen.push(text))];
+		const opened = await open(home, model, [defineExtension({ name: "sending", tools: [sendTool(home, { level })] })], { notify: async (request) => (told.push(request), true) });
+		const { harness, governance } = opened;
 
-	const first = await opened.go("1");
-	const bob = await waiting(opened);
-	assert.deepEqual([bob.tool, bob.level, bob.preview, bob.conversationId], ["send", "L2", "Send a message to bob", opened.root.id]);
-	assert.deepEqual(told, [bob]);
-	assert.deepEqual(lines(home, "sent"), []);
-	assert.equal(await governance.decide(harness, { ...bob, allow: true }, context), "delivered");
-	await first.wait(context);
-	assert.deepEqual(lines(home, "sent"), ["bob"]);
-	assert.deepEqual(await governance.pending(harness, context), []);
-	assert.equal(await governance.decide(harness, { ...bob, allow: true }, context), "closed");
+		const first = await opened.go("1");
+		const bob = await waiting(opened);
+		assert.deepEqual([bob.tool, bob.level, bob.preview, bob.conversationId], ["send", level, "Send a message to bob", opened.root.id]);
+		assert.deepEqual(told, [bob]);
+		assert.deepEqual(lines(home, "sent"), []);
+		assert.equal(await governance.decide(harness, { ...bob, allow: true }, context), "delivered");
+		await first.wait(context);
+		assert.deepEqual(lines(home, "sent"), ["bob"]);
+		assert.deepEqual(await governance.pending(harness, context), []);
+		assert.equal(await governance.decide(harness, { ...bob, allow: true }, context), "closed");
 
-	const second = await opened.go("2");
-	const ann = await waiting(opened);
-	await governance.decide(harness, { ...ann, allow: false }, context);
-	await second.wait(context);
-	assert.deepEqual(lines(home, "sent"), ["bob"]);
-	assert.match(seen[0]!, /sent to bob/);
-	assert.match(seen[1]!, /APPROVAL_DENIED/);
-	await harness.close(context);
-});
+		const second = await opened.go("2");
+		const ann = await waiting(opened);
+		await governance.decide(harness, { ...ann, allow: false }, context);
+		await second.wait(context);
+		assert.deepEqual(lines(home, "sent"), ["bob"]);
+		assert.match(seen[0]!, /sent to bob/);
+		assert.match(seen[1]!, /APPROVAL_DENIED/);
+		await harness.close(context);
+	});
+}
 
 for (const [callers, ask] of [
 	["model", calls("send", { to: "bob" })],
@@ -61,7 +67,7 @@ for (const [callers, ask] of [
 ] as const) {
 	test(`an external tool that only the ${callers} can call waits too`, async (t) => {
 		const home = temporary(t);
-		const opened = await open(home, [ask], [defineExtension({ name: "sending", tools: [sendTool(home, undefined, [callers])] })]);
+		const opened = await open(home, [ask], [defineExtension({ name: "sending", tools: [sendTool(home, { callers: [callers] })] })]);
 		await opened.go();
 		assert.equal((await waiting(opened)).tool, "send");
 		assert.deepEqual(lines(home, "sent"), []);
@@ -69,7 +75,27 @@ for (const [callers, ask] of [
 	});
 }
 
-test("an approval that nobody gives in time refuses the call, also when the time passed while the process was down", async (t) => {
+test("an external tool is never replay-safe, whatever it was built from", async () => {
+	const base = { name: "send", description: "Send", parameters: { type: "object" }, replay: "safe", execute: async () => ({}) } as const;
+	assert.equal(externalTool({ ...base, level: "L3", preview: () => "Send" }).replay, "unsafe");
+});
+
+test("an approval that nobody gives in time refuses the call", async (t) => {
+	const home = temporary(t);
+	let late = 0;
+	let seen = "";
+	const opened = await open(home, [calls("send", { to: "bob" }), answers((text) => (seen = text))], [sending(home)], { now: () => Date.now() + late });
+	const submission = await opened.go();
+	const bob = await waiting(opened);
+	late = 25 * HOUR;
+	assert.equal(await opened.governance.decide(opened.harness, { ...bob, allow: true }, context), "closed");
+	await submission.wait(context);
+	assert.match(seen, /APPROVAL_EXPIRED/);
+	assert.deepEqual(lines(home, "sent"), []);
+	await opened.harness.close(context);
+});
+
+test("an approval that nobody gives in time refuses the call also when the time passed while the process was down", async (t) => {
 	const home = temporary(t);
 	const before = await open(home, [calls("send", { to: "bob" })], [sending(home)]);
 	await before.go();

@@ -58,10 +58,10 @@ test("web_search exists only when suite.yaml asks for it, and then needs its key
 	};
 	delete process.env.TAVILY_API_KEY;
 	t.after(() => delete process.env.TAVILY_API_KEY);
-	assert.ok(!(await start(fauxYaml)).includes("web_search"));
 	await assert.rejects(start(`${fauxYaml}search: tavily\n`), /TAVILY_API_KEY/);
 	process.env.TAVILY_API_KEY = "tvly-test";
 	assert.ok((await start(`${fauxYaml}search: tavily\n`)).includes("web_search"));
+	assert.ok(!(await start(fauxYaml)).includes("web_search")); // 有 key 也要写了才开
 });
 
 test("the model can read a long page to its end, whether it is one line or thousands", async (t) => {

@@ -34,13 +34,21 @@ test("web_fetch returns a page as Markdown, with its links and without its scrip
 	assert.doesNotMatch(text, /evil/);
 });
 
-test("web_fetch decodes a GBK page that only says so in its meta tag, and leaves plain text alone", async (t) => {
+test("web_fetch decodes a GBK page that says so in its header or only in its meta tag, and leaves plain text alone", async (t) => {
+	const gbk = Buffer.from([0xd6, 0xd0, 0xce, 0xc4]);
+	const pages: Record<string, [string, string | Buffer]> = {
+		"/header": ["text/html; charset=gbk", gbk],
+		"/meta": ["text/html", Buffer.concat([Buffer.from('<meta charset="gbk"><p>'), gbk])],
+		"/txt": ["text/plain", "a <b> *c*"],
+	};
 	const origin = await serve(t, (request, response) => {
-		response.setHeader("content-type", request.url === "/gbk" ? "text/html" : "text/plain");
-		response.end(request.url === "/gbk" ? Buffer.concat([Buffer.from('<meta charset="gbk"><p>'), Buffer.from([0xd6, 0xd0, 0xce, 0xc4])]) : "a <b> *c*");
+		const [type, body] = pages[request.url!];
+		response.setHeader("content-type", type).end(body);
 	});
-	assert.match((await call(createWebTools(), "web_fetch", { url: `${origin}/gbk` })).text, /中文$/);
-	assert.match((await call(createWebTools(), "web_fetch", { url: `${origin}/txt` })).text, /\na <b> \*c\*$/);
+	const read = async (path: string) => (await call(createWebTools(), "web_fetch", { url: origin + path })).text;
+	assert.match(await read("/header"), /中文$/);
+	assert.match(await read("/meta"), /中文$/);
+	assert.match(await read("/txt"), /\na <b> \*c\*$/);
 });
 
 test("web_fetch still reads a page whose headers are wrong", async (t) => {

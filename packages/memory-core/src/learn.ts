@@ -67,6 +67,8 @@ export async function learn(store: MemoryStore, host: MemoryHost, signal: AbortS
 		const shown = [...records.values()].map(({ id, kind, content }) => ({ id, kind, content }));
 		const answer = await ask(host, PROMPT, JSON.stringify({ earlier, messages, records: shown }), signal);
 		if (!answer) break;
+		// A Dream has retired one of them meanwhile: the answer is about records that are no more, so ask again.
+		if ([...records.keys()].some((id) => store.memory(id)!.retiredAt)) continue;
 		let items;
 		try {
 			items = listIn(answer.text, "memories");

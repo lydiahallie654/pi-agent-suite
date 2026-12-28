@@ -73,7 +73,7 @@ test("a transaction that throws leaves nothing", (t) => {
 		store.add({ kind: "fact", content: "half", terms: [], evidence: [said(store, "half")] });
 		throw new Error("stop");
 	}), /stop/);
-	assert.deepEqual(store.export(), { schema: SCHEMA_VERSION, messages: [], memories: [] });
+	assert.deepEqual(store.export(), { schema: SCHEMA_VERSION, messages: [], memories: [], dreams: [] });
 	assert.deepEqual(store.search("half", 5), []);
 });
 
@@ -98,6 +98,7 @@ test("a backup opens as a store of its own and never overwrites; the export has 
 			{ id: 1, kind: "preference", content: "用 pnpm", terms: [], createdAt: 2_000, retiredAt: 3_000, replacedBy: 2, evidence: [{ message: 1, quote: "用 pnpm" }] },
 			{ id: 2, kind: "preference", content: "用 npm", terms: ["package manager"], createdAt: 3_000, evidence: [{ message: 2, quote: "改用 npm" }] },
 		],
+		dreams: [],
 	});
 });
 

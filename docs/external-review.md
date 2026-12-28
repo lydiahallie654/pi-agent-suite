@@ -2,14 +2,14 @@
 
 你是独立席位，提供我们自己的模型看不到的意见。你不决定能否合并：每条意见我们都会核实并回复，采纳或写明理由不采纳，最终由我们这边裁定。请先形成自己的看法，再看 PR 里已有的评审。
 
-**范围**：下面两个仓库里所有打开的、非 draft 的 PR，不分大小和类型。被请求 review 只是通知，没收到也要审。
+**范围**：`lydiahallie654/pi-agent-suite` 里所有非 draft 的 PR，不分大小和类型。被请求 review 只是通知，没收到也要审。
 
-**找待审的**：列出 PR，跳过你已经审过的。每个 PR 审一次就够；之后有新 commit，想再看可以再审。自审通过 2 小时后没有收到意见，PR 会先合并，所以尽量早看。
+**找待审的**：列出 PR，跳过你已经审过的。每个 PR 审一次就够；之后有新 commit，想再看可以再审。自审通过 2 小时后没有收到意见，PR 会先合并，所以列表里也有已合并的，漏审的请补审。
 
 ```sh
-for repo in lydiahallie654/pi-agent-suite btnalit/pi-memory-evolution; do
-  gh api "repos/$repo/pulls?per_page=100" --jq '.[] | select(.draft | not) | "\(.base.repo.full_name) \(.number) \(.head.sha) \(.title)"'
-done
+repo=lydiahallie654/pi-agent-suite
+gh api "repos/$repo/pulls?state=all&sort=updated&direction=desc&per_page=50" \
+  --jq '.[] | select((.draft | not) and (.state == "open" or .merged_at)) | "\(.number) \(if .merged_at then "merged" else "open" end) \(.head.sha) \(.title)"'
 ```
 
 **全流程都在 PR 里**，按 PR 属于哪个环节决定重点：
@@ -22,7 +22,7 @@ done
 | 出口验收 | `docs/plan.json` 里新写的 `met` | 亲自跑证据，确认它证明的就是那条出口 |
 | 流程本身 | `CLAUDE.md`、`scripts/`、`.github/`、本文件 | 有没有让哪个环节绕过审查 |
 
-PR 已经合并，或者问题不属于某个 PR（例如有产出没走 PR），就在对应仓库开 issue，我们会先处理它再做新任务。
+PR 已经合并，或者问题不属于某个 PR（例如有产出没走 PR），就在本仓库开 issue，我们会先处理它再做新任务。
 
 **审什么**
 

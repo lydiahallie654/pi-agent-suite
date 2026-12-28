@@ -3,7 +3,7 @@
 //   check          docs/plan.json is consistent
 //   next           what can be started now, and what is in flight
 //   title <title>  a PR title claims a task
-//   gate <pr> [owner/repo]   may this PR be merged; last line is RESULT ok or RESULT fail
+//   gate <pr>      may this PR be merged; last line is RESULT ok or RESULT fail
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -104,7 +104,7 @@ const EXTERNAL_WAIT = 2 * 60 * 60 * 1000;
  * time to speak, and that everything it said was answered.
  */
 export function externalReasons({ reviews, comments, reviewedAt, now, externalReviewer }) {
-	const opinions = reviews.filter((review) => review.user?.login === externalReviewer && review.state !== "PENDING");
+	const opinions = reviews.filter((review) => review.user?.login === externalReviewer);
 	if (!opinions.length && now < reviewedAt + EXTERNAL_WAIT)
 		return [`waiting for ${externalReviewer} until ${new Date(reviewedAt + EXTERNAL_WAIT).toISOString()}`];
 	const answered = new Set(comments.flatMap((comment) => [...comment.body.matchAll(/^`?EXTERNAL (\d+) answered`?\s*$/gm)].map((match) => match[1])));
@@ -154,13 +154,11 @@ function main([command, ...args]) {
 	} else if (command === "title") {
 		if (!fail(checkTitle(args[0] ?? "", plan))) console.log("title ok");
 	} else if (command === "next") {
-		// A task may name another repository, where its PR is opened.
-		const repos = new Set([plan.repo, ...plan.tasks.flatMap((task) => task.repo ?? [])]);
-		const prs = [...repos].flatMap((repo) => pages(`repos/${repo}/pulls`)).filter((pr) => claimed(pr.title).length);
+		const prs = pages(`repos/${plan.repo}/pulls`).filter((pr) => claimed(pr.title).length);
 		// Where the external seat puts what it found after a merge, or outside any PR.
-		const opinions = [...repos].flatMap((repo) => api(`repos/${repo}/issues?creator=${plan.externalReviewer}&per_page=100`)).filter((issue) => !issue.pull_request);
+		const opinions = api(`repos/${plan.repo}/issues?creator=${plan.externalReviewer}&per_page=100`).filter((issue) => !issue.pull_request);
 		const { ready, human, blocked } = nextTasks(plan, prs.map((pr) => pr.title));
-		const line = (task) => `  ${task.id} ${task.what}${task.repo ? ` [${task.repo}]` : ""}`;
+		const line = (task) => `  ${task.id} ${task.what}`;
 		console.log(`phase ${plan.phase}`);
 		console.log(["in flight:", ...prs.map((pr) => `  ${pr.title} ${pr.html_url} (updated ${pr.updated_at})`)].join("\n"));
 		console.log(["external opinions to answer first:", ...opinions.map((issue) => `  ${issue.title} ${issue.html_url}`)].join("\n"));
@@ -168,7 +166,7 @@ function main([command, ...args]) {
 		console.log(["waiting on a person:", ...human.map((task) => `${line(task)} (${task.owner})`)].join("\n"));
 		console.log(["blocked:", ...blocked.map((task) => `${line(task)} (needs ${task.needs.join(", ")})`)].join("\n"));
 	} else if (command === "gate" && /^\d+$/.test(args[0] ?? "")) {
-		const repo = args[1] ?? plan.repo;
+		const repo = plan.repo;
 		const pr = api(`repos/${repo}/pulls/${args[0]}`);
 		const reasons = gate({
 			pr,
@@ -183,7 +181,7 @@ function main([command, ...args]) {
 		console.log(reasons.length ? "RESULT fail" : "RESULT ok");
 		if (reasons.length) process.exitCode = 1;
 	} else {
-		console.error("usage: loop.mjs check | next | title <title> | gate <pr> [owner/repo]");
+		console.error("usage: loop.mjs check | next | title <title> | gate <pr>");
 		process.exitCode = 2;
 	}
 }

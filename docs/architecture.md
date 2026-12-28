@@ -178,12 +178,12 @@ hook(ToolTask, {
 * **两阶段 0-Token 主动巡检（`suite.proactive_sweep`）**：
   * **Phase 1（`preflight`，0 Token）**：检查 Kill Switch、安静时段、预算余额，对活跃 Goal 跑确定性探针 `probe({ cursor, now }) -> { changed, cursor?, summary? }`，`cursor` 存于 `GoalDoc.watermarks`；无增量直接 `rt.sleepUntil(nextWindow)` 休眠。
   * **Phase 2（`deliberate`，有增量才唤醒模型）**：结合 `memory-core` 记忆与 Habits，直接把调研报告或修复补丁写入 `files/`；外发/提交自动休眠等待 `ApprovalSignal`；无实质价值则静默更新水印不打扰。
-* **预算与熔断**：复用 Pi Durable `pi.usage` 叠加全套件日预算，按 `前台对话 > 异常诊断 > 记忆捕获 > Dream > 主动巡检/蒸馏` 优先级限流，外部 Side Chat 归最后一级；`AUTH_DENIED`/`RATE_LIMIT` 立即停止重试，普通脚本报错连续 3 次熔断告警。
+* **预算与熔断**：复用 Pi Durable `pi.usage` 叠加全套件日预算，按 `前台对话 > 异常诊断 > 记忆捕获 > Dream > 主动巡检/蒸馏 > 外部 Side Chat` 优先级限流；`AUTH_DENIED`/`RATE_LIMIT` 立即停止重试，普通脚本报错连续 3 次熔断告警。
 
 ### 4.4 `ext-channels`（离桌审批与对外最小披露）
 * **首个外部通道**：飞书（Victor 选定），用企业自建应用的长连接，不需要公网地址；将用户消息转成带 `requestId` 的 `conversation.submit()`，`requestId` 取飞书的 `message_id`，因为飞书可能重复推送。
 * **离桌一键审批**：收到待批事件后推送带人话预览的交互卡片，回调数据只含 `taskId`、`key` 与批准/拒绝；回调强制校验 **点击人的 `open_id` 授权白名单**（长连接在建连时鉴权，没有逐条签名），通过后直接发射 `ApprovalSignal` 毫秒级唤醒休眠任务。
-* **主动推送**：Goal 会话的交付和待批推到飞书，安静时段内不推，结束后合成一条，同一个 Goal 在冷却期内只推一次；主会话的审批卡片随时发。
+* **推什么、何时推**：用户最近一条消息来自飞书时，主会话的回答发回飞书，包括委派调研送回结论后的那次回答；主会话的审批卡片随时发。Goal 会话的交付与待批、熔断告警属于主动推送：安静时段和同一个 Goal 的冷却期内先不推，结束后合成一条，不丢弃；Goal 结果在主会话引出的回答不再发一遍。
 * **外部 Side Chats 最小披露（Discretion）**：面向群聊或第三方联系人创建隔离 Side Conversation，加载独立 `discretion-policies.yaml`，严禁泄露无关日程或私人记忆；外部来信不算用户本人的消息，不进入记忆。
 
 ### 4.5 `ext-foundry`（证据驱动技能进化 + 热挂载）

@@ -19,7 +19,7 @@
 	],
 	"tasks": [
 		{ "id": "P0-1", "phase": 0, "what": "搭建 L5 自动开发环境", "exits": ["E1"], "done": true },
-		{ "id": "P0-2", "phase": 0, "what": "审查 v2.0 方案，由 Victor 定稿", "exits": ["E2"], "owner": "Victor" },
+		{ "id": "P0-2", "phase": 0, "what": "审查 v2.0 方案，由 Victor 定稿", "exits": ["E2"], "owner": "Victor", "done": true },
 		{ "id": "P0-3", "phase": 0, "what": "定稿方案进仓库；照定稿改 exits，把 Phase 1 拆成任务", "exits": ["E2"], "needs": ["P0-2"] }
 	]
 }

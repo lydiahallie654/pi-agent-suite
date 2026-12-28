@@ -1,0 +1,176 @@
+#!/usr/bin/env node
+// The development loop's machine-checked half. The judgement half is in CLAUDE.md.
+//   check          docs/plan.json is consistent
+//   next           what can be started now, and what is in flight
+//   title <title>  a PR title claims a task
+//   gate <pr> [owner/repo]   may this PR be merged; last line is RESULT ok or RESULT fail
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+const root = new URL("..", import.meta.url);
+
+export function checkPlan(plan, exists) {
+	const errors = [];
+	if (!plan.externalReviewer) errors.push("externalReviewer is missing; every PR needs that seat");
+	const tasks = new Map(plan.tasks.map((task) => [task.id, task]));
+	const exits = new Map(plan.exits.map((exit) => [exit.id, exit]));
+	if (tasks.size !== plan.tasks.length) errors.push("duplicate task id");
+	if (exits.size !== plan.exits.length) errors.push("duplicate exit id");
+
+	for (const task of plan.tasks) {
+		if (!/^P\d+-\d+$/.test(task.id)) errors.push(`${task.id}: task id must look like P1-2`);
+		if (!Number.isInteger(task.phase)) errors.push(`${task.id}: no phase, so next would never list it`);
+		if (!task.exits?.length) errors.push(`${task.id}: serves no exit`);
+		for (const id of task.exits ?? []) if (!exits.has(id)) errors.push(`${task.id}: unknown exit ${id}`);
+		for (const id of task.needs ?? []) {
+			if (!tasks.has(id)) errors.push(`${task.id}: needs unknown task ${id}`);
+			else if (task.done && !tasks.get(id).done) errors.push(`${task.id}: done before ${id}, which it needs`);
+		}
+	}
+
+	const settled = new Set();
+	const visit = (id, path) => {
+		if (settled.has(id) || !tasks.has(id)) return;
+		if (path.includes(id)) return void errors.push(`needs form a cycle: ${[...path, id].join(" -> ")}`);
+		for (const need of tasks.get(id).needs ?? []) visit(need, [...path, id]);
+		settled.add(id);
+	};
+	for (const id of tasks.keys()) visit(id, []);
+
+	for (const exit of plan.exits) {
+		const serving = plan.tasks.filter((task) => task.exits?.includes(exit.id));
+		if (exit.met) {
+			if (!exit.met.length) errors.push(`${exit.id}: met without evidence`);
+			for (const evidence of exit.met)
+				if (!evidence.startsWith("https://") && !exists(evidence)) errors.push(`${exit.id}: evidence ${evidence} does not exist`);
+		} else if (exit.phase < plan.phase) errors.push(`${exit.id}: phase ${exit.phase} is over but this is not met`);
+		else if (exit.phase === plan.phase && !serving.length) errors.push(`${exit.id}: no task brings it about`);
+		else if (serving.length && serving.every((task) => task.done))
+			errors.push(`${exit.id}: every task is done but it is not met; add evidence or the missing task`);
+	}
+	const current = plan.exits.filter((exit) => exit.phase === plan.phase);
+	if (current.every((exit) => exit.met) && plan.exits.some((exit) => exit.phase > plan.phase))
+		errors.push(`every exit of phase ${plan.phase} is met; raise "phase" so next offers the following one`);
+	return errors;
+}
+
+/** The task ids in the scope of a Conventional Commit title. */
+export function claimed(title) {
+	return /^\w+\(([^)]+)\)!?: /.exec(title)?.[1].match(/\bP\d+-\d+\b/g) ?? [];
+}
+
+export function checkTitle(title, plan) {
+	const type = /^(feat|fix|docs|refactor|perf|test|build|ci|chore|revert)(\([^)]+\))?!?: \S/.exec(title)?.[1];
+	if (!type) return ["title must be a Conventional Commit, e.g. feat(P1-2): ..."];
+	const ids = claimed(title);
+	if (!ids.length && ["feat", "fix", "refactor", "perf"].includes(type)) return [`${type} must claim a task: ${type}(P1-2): ...`];
+	return ids.filter((id) => !plan.tasks.some((task) => task.id === id)).map((id) => `${id} is not in docs/plan.json`);
+}
+
+/** Tasks up to the current phase that are not done, split by what stands in their way. */
+export function nextTasks(plan, openTitles) {
+	const done = new Set(plan.tasks.filter((task) => task.done).map((task) => task.id));
+	const inFlight = new Set(openTitles.flatMap(claimed));
+	const open = plan.tasks.filter((task) => task.phase <= plan.phase && !task.done && !inFlight.has(task.id));
+	const unblocked = open.filter((task) => (task.needs ?? []).every((id) => done.has(id)));
+	return {
+		ready: unblocked.filter((task) => !task.owner),
+		human: unblocked.filter((task) => task.owner),
+		blocked: open.filter((task) => !unblocked.includes(task)),
+	};
+}
+
+/** Our own review: the newest verdict line for exactly this head. The repository is public, so only its members' lines count. */
+export function verdict(comments, sha, externalReviewer) {
+	let result;
+	for (const comment of comments) {
+		if (comment.user.login === externalReviewer) continue; // that seat is separate and cannot stand in for this one
+		if (!["OWNER", "MEMBER", "COLLABORATOR"].includes(comment.author_association)) continue;
+		for (const match of comment.body.matchAll(/^`?REVIEW (pass|fail) ([0-9a-f]{40})`?\s*$/gm)) if (match[2] === sha) result = match[1];
+	}
+	return result;
+}
+
+/** The external seat: that account's newest GitHub approval or change request on exactly this head. */
+export function externalVerdict(reviews, sha, externalReviewer) {
+	return reviews.findLast(
+		(review) =>
+			review.user?.login === externalReviewer && review.commit_id === sha && ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(review.state),
+	)?.state;
+}
+
+export function gate({ pr, checks, behind, comments, reviews, externalReviewer }) {
+	const reasons = [];
+	if (pr.state !== "open") reasons.push(`PR is ${pr.state}`);
+	if (pr.draft) reasons.push("PR is a draft");
+	if (behind > 0) reasons.push(`${behind} commits behind ${pr.base.ref}`);
+	if (!checks.length) reasons.push("no CI run on this head");
+	// Editing a title reruns CI on the same head and leaves the superseded run behind: the newest run of a name counts.
+	const latest = new Map([...checks].sort((a, b) => a.id - b.id).map((check) => [check.name, check]));
+	for (const check of latest.values())
+		if (!["success", "skipped", "neutral"].includes(check.conclusion)) reasons.push(`CI ${check.name}: ${check.conclusion ?? check.status}`);
+	const review = verdict(comments, pr.head.sha, externalReviewer);
+	if (review !== "pass") reasons.push(review ? "review failed" : `no review verdict for ${pr.head.sha}`);
+	const external = externalVerdict(reviews, pr.head.sha, externalReviewer);
+	if (external !== "APPROVED") reasons.push(`${externalReviewer}: ${external ?? "no review"} on ${pr.head.sha}`);
+	return reasons;
+}
+
+function api(path) {
+	return JSON.parse(execFileSync("gh", ["api", path], { encoding: "utf8", maxBuffer: 1 << 26 }));
+}
+
+function pages(path) {
+	const all = [];
+	for (let page = 1; ; page++) {
+		const items = api(`${path}?per_page=100&page=${page}`);
+		all.push(...items);
+		if (items.length < 100) return all;
+	}
+}
+
+function fail(errors) {
+	for (const error of errors) console.error(error);
+	if (errors.length) process.exitCode = 1;
+	return errors.length > 0;
+}
+
+function main([command, ...args]) {
+	const plan = JSON.parse(readFileSync(new URL("docs/plan.json", root), "utf8"));
+	if (command === "check") {
+		if (!fail(checkPlan(plan, (path) => existsSync(new URL(path, root))))) console.log("plan ok");
+	} else if (command === "title") {
+		if (!fail(checkTitle(args[0] ?? "", plan))) console.log("title ok");
+	} else if (command === "next") {
+		// A task may name another repository, where its PR is opened.
+		const repos = new Set([plan.repo, ...plan.tasks.flatMap((task) => task.repo ?? [])]);
+		const prs = [...repos].flatMap((repo) => pages(`repos/${repo}/pulls`)).filter((pr) => claimed(pr.title).length);
+		const { ready, human, blocked } = nextTasks(plan, prs.map((pr) => pr.title));
+		const line = (task) => `  ${task.id} ${task.what}${task.repo ? ` [${task.repo}]` : ""}`;
+		console.log(`phase ${plan.phase}`);
+		console.log(["in flight:", ...prs.map((pr) => `  ${pr.title} ${pr.html_url} (updated ${pr.updated_at})`)].join("\n"));
+		console.log(["ready:", ...ready.map(line)].join("\n"));
+		console.log(["waiting on a person:", ...human.map((task) => `${line(task)} (${task.owner})`)].join("\n"));
+		console.log(["blocked:", ...blocked.map((task) => `${line(task)} (needs ${task.needs.join(", ")})`)].join("\n"));
+	} else if (command === "gate" && /^\d+$/.test(args[0] ?? "")) {
+		const repo = args[1] ?? plan.repo;
+		const pr = api(`repos/${repo}/pulls/${args[0]}`);
+		const reasons = gate({
+			pr,
+			checks: api(`repos/${repo}/commits/${pr.head.sha}/check-runs?per_page=100`).check_runs,
+			behind: api(`repos/${repo}/compare/${pr.base.ref}...${pr.head.sha}`).behind_by,
+			comments: pages(`repos/${repo}/issues/${args[0]}/comments`),
+			reviews: pages(`repos/${repo}/pulls/${args[0]}/reviews`),
+			externalReviewer: plan.externalReviewer,
+		});
+		for (const reason of reasons) console.log(reason);
+		console.log(reasons.length ? "RESULT fail" : "RESULT ok");
+		if (reasons.length) process.exitCode = 1;
+	} else {
+		console.error("usage: loop.mjs check | next | title <title> | gate <pr> [owner/repo]");
+		process.exitCode = 2;
+	}
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) main(process.argv.slice(2));

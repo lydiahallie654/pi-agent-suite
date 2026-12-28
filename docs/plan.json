@@ -1,0 +1,25 @@
+{
+	"about": "唯一的任务账本。规则见 CLAUDE.md，格式由 scripts/loop.mjs check 检查。",
+	"repo": "lydiahallie654/pi-agent-suite",
+	"externalReviewer": "lydiahallie654",
+	"phase": 0,
+	"exits": [
+		{ "id": "E1", "phase": 0, "what": "开发环境可用：CI、账本、合并门能跑，Pi Durable 的真实进程能在无 API key 下测试", "met": ["scripts/loop.test.mjs", "test/durable-resume.test.ts"] },
+		{ "id": "E2", "phase": 0, "what": "方案经独立审查后定稿，Phase 1 已按定稿拆成任务" },
+		{ "id": "A1", "phase": 1, "what": "抽核后 pi-memory-evolution 既有测试全过，SQLite schema 零变更" },
+		{ "id": "A2", "phase": 1, "what": "Pi CLI 与 Pi Durable 同机并发读写 memory.db 无锁错，同一时刻只有一端执行 Dream" },
+		{ "id": "A3", "phase": 2, "what": "L2 审批休眠时 SIGKILL 后重启仍挂起，收到审批后续跑且只执行一次" },
+		{ "id": "A4", "phase": 3, "what": "非授权用户点击审批，或审批后环境已变更，都拒绝执行" },
+		{ "id": "A5", "phase": 2, "what": "不可重放的外部操作发出后崩溃，重启绝不自动重试，等待人工核实" },
+		{ "id": "A6", "phase": 2, "what": "FREEZE 阻断尚未进入执行边界的任务与后续外部副作用" },
+		{ "id": "A7", "phase": 2, "what": "纯公开调研 GET 直接放行；私有上下文与不可信输入并存时，向非白名单域名 GET 需人工确认" },
+		{ "id": "A8", "phase": 2, "what": "外部网页里的恶意规则文本不进入长期记忆" },
+		{ "id": "A9", "phase": 3, "what": "主动巡检无增量时零 token 退出，不打扰人" },
+		{ "id": "A10", "phase": 4, "what": "不稳定的工具链不产生 Skill 草案；达标草案批准后不重启生效，并能精确回滚" }
+	],
+	"tasks": [
+		{ "id": "P0-1", "phase": 0, "what": "搭建 L5 自动开发环境", "exits": ["E1"], "done": true },
+		{ "id": "P0-2", "phase": 0, "what": "审查 v2.0 方案，由 Victor 定稿", "exits": ["E2"], "owner": "Victor" },
+		{ "id": "P0-3", "phase": 0, "what": "定稿方案进仓库；照定稿改 exits，把 Phase 1 拆成任务", "exits": ["E2"], "needs": ["P0-2"] }
+	]
+}

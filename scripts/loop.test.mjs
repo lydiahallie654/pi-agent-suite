@@ -167,5 +167,7 @@ test("gate passes only a reviewed, green, current head", () => {
 	assert.equal(outcome(gate({ ...unreviewed, reviews: [opinion(7, "COMMENTED")] })), "fail");
 	assert.equal(outcome(gate({ ...unreviewed, reviews: [opinion(7, "COMMENTED")], comments: [...unreviewed.comments, answer(7)] })), "review");
 	assert.equal(outcome(gate({ ...unreviewed, behind: 1 })), "fail");
-	assert.equal(outcome(gate({ ...ok, comments: [say(`REVIEW fail ${sha}`)] })), "fail", "the same head is not reviewed again");
+	const failed = { ...ok, comments: [say(`REVIEW fail ${sha}`)] };
+	assert.equal(outcome(gate(failed)), "review", "a fix to the title or description leaves the head as it was");
+	assert.equal(outcome(gate({ ...failed, reviews: [opinion(7, "COMMENTED")] })), "fail");
 });

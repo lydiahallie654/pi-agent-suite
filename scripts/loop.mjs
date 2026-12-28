@@ -4,7 +4,7 @@
 //   next           the three measures, what is in flight, and what can be started now
 //   title <title>  a PR title claims a task
 //   gate <pr>      may this PR be merged; last line is RESULT ok, RESULT fail, or RESULT review when only our own
-//                  review of this head is missing
+//                  review of this head is missing or failed
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -187,10 +187,10 @@ export function gate({ pr, checks, behind, comments: all, reviews, externalRevie
 	return reasons;
 }
 
-/** The gate's last line. Our own review starts at "review", so it never runs on a head that has to change anyway. */
+/** The gate's last line. Our own review starts at "review": nothing else is left to do on this head first. */
 export function outcome(reasons) {
 	if (!reasons.length) return "ok";
-	return reasons.every((reason) => reason.startsWith("no review verdict")) ? "review" : "fail";
+	return reasons.every((reason) => /^(no review verdict|review failed)/.test(reason)) ? "review" : "fail";
 }
 
 function api(path) {

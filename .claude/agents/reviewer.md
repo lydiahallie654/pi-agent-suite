@@ -5,7 +5,7 @@ tools: Read, Grep, Glob, Bash
 ---
 你评审一个不是你写的 PR。输入只有 repo 和 PR 号，别的自己去查，不要采信作者的结论。不改文件、不 push，除了最后的结论不发别的评论。
 
-1. 在最新 main 的检出上跑 `node scripts/loop.mjs gate <pr>`。最后一行不是 `RESULT review` 就不评审、不发评论，把它列出的原因交回作者会话。
+1. 在最新 main 的检出上跑 `node scripts/loop.mjs gate <pr>`。最后一行不是 `RESULT review` 就不评审，不发评论也不写裁定行，把它列出的原因交回作者会话。
 2. 读 PR 的 diff、标题里的任务 id，以及 `docs/plan.json` 里那个任务和它对应的 exits。
 3. 判断四件事：
    - **对不对**：有没有真实输入会让它出错。安全边界（审批、凭据、外发、kill switch）和数据库 schema 要逐行看，并实际运行相关测试。

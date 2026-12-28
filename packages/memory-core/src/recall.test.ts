@@ -43,7 +43,18 @@ test("recalls what a question is about, in either language", (t) => {
 	assert.deepEqual(ask("When are the piano lessons?"), ["女儿每周三下午四点上钢琴课"]);
 	add("The garage code is 4711");
 	add("The garage door sticks");
-	for (const question of ["I don't remember the garage", "I don’t remember the garage"]) assert.equal(ask(question).length, 2, question);
+	for (const question of ["I don't remember the garage", "I don’t remember the garage", "we're at the garage, isn't it"]) assert.equal(ask(question).length, 2, question);
+});
+
+test("a topic may be a single character", (t) => {
+	const { add, ask } = lived(t);
+	add("家里的猫叫豆豆，对鸡肉过敏", ["猫", "cat"]);
+	for (const question of ["我的猫该打疫苗了", "我家的猫不能吃什么", "给猫买点零食", "what do my cats eat"]) assert.deepEqual(ask(question), ["家里的猫叫豆豆，对鸡肉过敏"], question);
+	assert.deepEqual(ask("该走了"), []);
+	// 路由器 comes out of the dictionary as three characters, one of them an everyday word.
+	assert.deepEqual(ask("路由器密码忘了"), ["家里的路由器是 MikroTik，管理地址 192.168.88.1"]);
+	add("报销单交给小王");
+	assert.deepEqual(ask("报销单该咋办"), ["报销单交给小王"]);
 });
 
 test("a long request recalls every memory whose topic it names, however much else it says", (t) => {
@@ -66,6 +77,18 @@ test("a topic much is remembered about is still recalled, whatever else the requ
 	for (const request of ["Hermes 最近有什么进展", "Hermes 首页打开很慢，帮我找一下原因", "赫尔墨斯的部署脚本要重写"]) assert.equal(ask(request).length, 5, request);
 });
 
+test("everyday words are no topic, however they are joined or shortened", (t) => {
+	const { add, ask } = lived(t);
+	add("不要自动提交代码，先给我看 diff");
+	add("我的生日是 5 月 3 日");
+	add("每次改完都要跑测试，不用问我");
+	add("每天早上 8 点推送科技摘要", ["news"]);
+	add("Always run the linter before pushing");
+	add("打印机在二楼", ["打印机", "问题"]);
+	for (const question of ["二楼灯坏了，这个问题怎么跟物业反映，帮我写一段话", "不要这样写", "先不要动", "我的天", "这是我的问题吗", "都要", "每次都这样", "用不用重启", "什么时候", "没了", "下午 3 点叫我", "write a new script to rename files", "run it", "before that, run it", "I'll do it later", "we've always done 5 of those"])
+		assert.deepEqual(ask(question), [], question);
+});
+
 test("a word many memories merely mention does not make any of them relevant", (t) => {
 	const { add, ask } = empty(t);
 	for (let i = 0; i < 30; i++) add(`server ${i} runs service number ${i}`, [`service ${i}`]);
@@ -84,6 +107,8 @@ test("a name leads to the memory that completes the answer, and only to that one
 	assert.deepEqual(found.map(({ id, via }) => [id, via]), [[1, undefined], [port, "PostgreSQL"]]);
 	assert.deepEqual(found[1]!.matched, ["port"]);
 	assert.deepEqual(ask("which port does the Hermes database cluster use", 1), ["Hermes keeps its data in PostgreSQL"]);
+	add("The wifi password is on the fridge");
+	assert.deepEqual(ask("which port and password does the Hermes database cluster use"), ["Hermes keeps its data in PostgreSQL"]);
 });
 
 test("neither an ordinary word nor a name that is everywhere leads from one memory to another", (t) => {
@@ -95,7 +120,7 @@ test("neither an ordinary word nor a name that is everywhere leads from one memo
 	add("Invoices are kept on the NAS", ["invoices"]);
 	for (let i = 0; i < 6; i++) add(`The NAS has a share for project ${i}`);
 	add("The NAS answers on port 5000");
-	assert.deepEqual(ask("which port do the invoices go through"), ["Invoices are kept on the NAS"]);
+	assert.deepEqual(ask("which port do the invoices listen on"), ["Invoices are kept on the NAS"]);
 });
 
 test("of two that match alike the one said more recently comes first, and a state ages faster than a preference", (t) => {

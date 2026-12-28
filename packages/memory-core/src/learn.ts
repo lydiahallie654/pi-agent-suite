@@ -1,7 +1,7 @@
 import type { Usage } from "@earendil-works/pi-ai";
 import { ask, listIn, UnreadableReply, type MemoryHost } from "./host.ts";
 import type { Memory, MemoryKind, MemoryStore, Message, NewMemory } from "./store.ts";
-import { ends, subjects } from "./words.ts";
+import { day, ends, subjects } from "./words.ts";
 
 const BATCH_BYTES = 24_000;
 /** How much is shown of one message, such as one with a whole log pasted into it, and of an earlier one. */
@@ -57,7 +57,7 @@ export async function learn(store: MemoryStore, host: MemoryHost, signal: AbortS
 		const records = new Map<number, Memory>();
 		// What this session was about first: a correction often shares no word with what it corrects.
 		for (const memory of store.restingOn(earlier.map((message) => message.id)).slice(-RECORDS / 2)) records.set(memory.id, memory);
-		for (const { text } of messages) for (const memory of store.search(subjects(text).join(" "), 8)) if (records.size < RECORDS) records.set(memory.id, memory);
+		for (const { text } of messages) for (const memory of store.search(subjects(text).map(({ word }) => word).join(" "), 8)) if (records.size < RECORDS) records.set(memory.id, memory);
 
 		const shown = [...records.values()].map(({ id, kind, content }) => ({ id, kind, content }));
 		const answer = await ask(host, PROMPT, JSON.stringify({ earlier, messages, records: shown }), signal);
@@ -81,7 +81,7 @@ export async function learn(store: MemoryStore, host: MemoryHost, signal: AbortS
 
 /** A message as the model sees it: its beginning and end when it is too long. */
 function show({ id, at, text }: Message & { id: number }, most: number): { id: number; date: string; text: string } {
-	return { id, date: new Date(at).toISOString().slice(0, 10), text: ends(text, most) };
+	return { id, date: day(at), text: ends(text, most) };
 }
 
 /** Records one item of a reply, if it holds. `records` are those the model was shown. */

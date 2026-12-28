@@ -17,7 +17,8 @@ export interface MemoryHost {
 	/** In order of preference. */
 	readonly models: readonly Model<Api>[];
 	/**
-	 * One answer from one model. Throws a `ModelFailure` when the next model should be asked, anything else to give up.
+	 * One answer from one model. Throws a `ModelFailure` when the next model should be asked, anything else to give up
+	 * for now. A refusal is an answer, even an empty one: what cannot be answered is asked again a few times, then passed over.
 	 * The place to charge a budget: every call passes here, also one whose answer turns out unusable.
 	 */
 	complete(model: Model<Api>, systemPrompt: string, input: string, signal: AbortSignal): Promise<{ text: string; usage: Usage }>;

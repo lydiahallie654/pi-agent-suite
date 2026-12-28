@@ -1,5 +1,5 @@
 import type { Evidence, Memory, MemoryKind, MemoryStore, Message } from "./store.ts";
-import { ends, subjects, words } from "./words.ts";
+import { common, ends, subjects, words } from "./words.ts";
 
 const QUESTION_CHARACTERS = 4_000;
 /** How much of what is asked a memory has to say to be about it. */
@@ -32,16 +32,23 @@ export interface Recalled extends Memory {
 export function recall(store: MemoryStore, question: string, limit = 5, now = Date.now()): Recalled[] {
 	const size = store.size();
 	question = ends(question, QUESTION_CHARACTERS);
-	const asked = subjects(question).map((word) => {
-		const all = store.saying(word);
-		return { word, all, weight: Math.log(1 + size / Math.max(1, all.size)) };
-	});
+	const topics = subjects(question);
+	const asked = topics
+		.map(({ word, guessed }) => {
+			const all = store.saying(word);
+			return { word, guessed, all, weight: Math.log(1 + size / Math.max(1, all.size)) };
+		})
+		.filter(({ guessed, all }) => all.size || !guessed);
 	const total = asked.reduce((sum, { weight }) => sum + weight, 0);
 
-	const said = new Set(words(question).map(singular));
+	const telling = (text: string) => words(text).filter((word) => !common(word)).map(singular);
+	const said = new Set([...telling(question), ...topics.map(({ word }) => word)]);
 	const named = new Map<string, boolean>();
 	const names = (term: string) => {
-		if (!named.has(term)) named.set(term, words(term).every((word) => said.has(singular(word))) && subjects(term).length > 0);
+		if (!named.has(term)) {
+			const wanted = telling(term);
+			named.set(term, wanted.length > 0 && wanted.every((word) => said.has(word)));
+		}
 		return named.get(term);
 	};
 

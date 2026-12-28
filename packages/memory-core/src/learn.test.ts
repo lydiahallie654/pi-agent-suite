@@ -8,6 +8,7 @@ import { learn, MemoryStore, ModelFailure, UnreadableReply, type MemoryHost } fr
 
 const usage: Usage = { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 const never = new AbortController().signal;
+process.env.TZ = "America/Los_Angeles";
 
 function empty(t: TestContext): MemoryStore {
 	const directory = mkdtempSync(join(tmpdir(), "memory-core-"));
@@ -15,7 +16,7 @@ function empty(t: TestContext): MemoryStore {
 	return new MemoryStore(join(directory, "memory.sqlite"));
 }
 const say = (store: MemoryStore, session: string, ...texts: string[]) =>
-	texts.map((text, i) => store.addMessage({ session, entry: `${session}-${text.slice(0, 20)}-${i}`, at: Date.UTC(2026, 11, 28), text }));
+	texts.map((text, i) => store.addMessage({ session, entry: `${session}-${text.slice(0, 20)}-${i}`, at: Date.UTC(2026, 11, 29, 1), text }));
 
 interface Input {
 	earlier: { id: number; text: string }[];
@@ -65,6 +66,11 @@ test("a correction replaces what it corrects, though it shares no word with it",
 	}), never);
 	assert.equal(result.replaced, 1);
 	assert.deepEqual(active(store), ["部署一律用 podman"]);
+	say(store, "s1", "谢谢");
+	await learn(store, host((input) => {
+		assert.deepEqual(input.records.map((record) => record.content), ["部署一律用 podman"]);
+		return [];
+	}), never);
 });
 
 test("the same thing said in another session is one memory with both as evidence", async (t) => {
@@ -210,8 +216,15 @@ test("a record is shown for what a message is about, not for the everyday words 
 	const backups = add("Backups run on Sunday");
 	store.learned([message!]);
 	say(store, "s2", "I have been thinking that I would like to have it in a way that is not what it has been for now: the backups should be on Friday, and that is what I would like to have with it");
-	await learn(store, host((input) => {
+	const first = host((input) => {
 		assert.equal(input.records[0]?.id, backups);
+		return [];
+	});
+	await learn(store, first, never);
+	const cat = store.add({ kind: "fact", content: "猫吃渴望牌的粮", terms: ["猫", "cat"], evidence: [{ message: message!, quote: "before" }] });
+	say(store, "s3", "猫现在改吃皇家了");
+	await learn(store, host((input) => {
+		assert.deepEqual(input.records.map((record) => record.id), [cat]);
 		return [];
 	}), never);
 });

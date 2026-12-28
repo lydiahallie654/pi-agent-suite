@@ -81,38 +81,37 @@ export function nextTasks(plan, openTitles) {
 	};
 }
 
-const DAY = 24 * 60 * 60 * 1000;
+const HOUR = 60 * 60 * 1000;
 /** Provisional until Phase 1 gives real samples. Completion needs no number: check holds a phase open until its exits are met. */
-const TARGETS = { medianHours: 24, quality: 0.9 };
+const TARGETS = { hours: 24, quality: 0.9 };
 
 /**
- * Efficiency, quality and completion, from the plan and the merged PRs alone. Each covers for the others: splitting
- * tasks raises the count but meets no exit, and rushing them shows up as rework.
+ * Efficiency, quality and completion, from the plan and the merged PRs alone. A task's time is all the time its PRs
+ * were open, so more PRs never lower it; splitting tasks meets no exit; rushing them shows up as rework.
  */
 export function measures(plan, prs, now) {
-	const merged = prs
-		.filter((pr) => pr.merged_at && claimed(pr.title).length)
-		.map((pr) => ({ title: pr.title, tasks: claimed(pr.title), at: Date.parse(pr.merged_at), took: Date.parse(pr.merged_at) - Date.parse(pr.created_at) }))
-		.sort((a, b) => a.at - b.at);
-	const first = new Map();
-	const reworked = new Set();
-	for (const pr of merged)
-		for (const id of pr.tasks) {
-			if (!first.has(id)) first.set(id, pr.at);
-			else if (/^(fix|revert)\(/.test(pr.title)) reworked.add(id);
+	const tasks = new Map();
+	for (const pr of prs.filter((pr) => pr.merged_at).sort((a, b) => Date.parse(a.merged_at) - Date.parse(b.merged_at)))
+		for (const id of claimed(pr.title)) {
+			if (!plan.tasks.some((task) => task.id === id && task.done)) continue;
+			const task = tasks.get(id) ?? { id, hours: 0 };
+			if (tasks.has(id) && /^(fix|revert)\(/.test(pr.title)) task.reworked = true;
+			else task.finished = Date.parse(pr.merged_at);
+			task.hours += (Date.parse(pr.merged_at) - Date.parse(pr.created_at)) / HOUR;
+			tasks.set(id, task);
 		}
-	const done = plan.tasks.filter((task) => task.done && first.has(task.id)).map((task) => task.id);
-	const recent = merged.filter((pr) => pr.at > now - 7 * DAY).map((pr) => pr.took).sort((a, b) => a - b);
-	const middle = recent.length >> 1;
-	const exits = plan.exits.filter((exit) => exit.phase <= plan.phase);
+	const done = [...tasks.values()].sort((a, b) => a.finished - b.finished);
+	const hours = done.filter((task) => task.finished > now - 7 * 24 * HOUR).map((task) => task.hours).sort((a, b) => a - b);
+	const middle = hours.length >> 1;
+	const recent = done.slice(-20);
+	const due = plan.exits.filter((exit) => exit.phase <= plan.phase);
 	return {
-		medianHours: recent.length ? (recent.length % 2 ? recent[middle] : (recent[middle - 1] + recent[middle]) / 2) / 3_600_000 : undefined,
-		mergedPrs: recent.length,
-		finished: done.filter((id) => first.get(id) > now - 7 * DAY).length,
-		done: done.length,
-		reworked: done.filter((id) => reworked.has(id)),
-		met: exits.filter((exit) => exit.met).length,
-		due: exits.length,
+		finished: hours.length,
+		medianHours: hours.length % 2 ? hours[middle] : (hours[middle - 1] + hours[middle]) / 2,
+		sample: recent.length,
+		reworked: recent.filter((task) => task.reworked).map((task) => task.id),
+		met: due.filter((exit) => exit.met).length,
+		due: due.length,
 		allMet: plan.exits.filter((exit) => exit.met).length,
 		all: plan.exits.length,
 		phase: plan.phase,
@@ -121,17 +120,23 @@ export function measures(plan, prs, now) {
 
 export function describeMeasures(m) {
 	const percent = (part, whole) => `${Math.round((100 * part) / whole)}% (${part}/${whole})`;
-	const miss = (missed) => (missed ? "  << below target" : "");
-	const right = m.done - m.reworked.length;
+	const miss = (missed) => (missed ? "  << misses target" : "");
+	const right = m.sample - m.reworked.length;
 	return [
-		m.mergedPrs
-			? `  efficiency  median ${m.medianHours.toFixed(1)}h from PR opened to merged, ${m.mergedPrs} PRs and ${m.finished} tasks in 7 days (target <= ${TARGETS.medianHours}h)${miss(m.medianHours > TARGETS.medianHours)}`
-			: "  efficiency  no sample: nothing merged in 7 days",
-		m.done
-			? `  quality     ${percent(right, m.done)} of done tasks needed no later fix (target >= ${100 * TARGETS.quality}%)${m.reworked.length ? ` reworked: ${m.reworked.join(", ")}` : ""}${miss(right / m.done < TARGETS.quality)}`
-			: "  quality     no sample: no task done",
+		m.finished
+			? `  efficiency  median ${m.medianHours.toFixed(1)}h in PRs per task, ${m.finished} tasks finished in 7 days (target <= ${TARGETS.hours}h)${miss(m.medianHours > TARGETS.hours)}`
+			: "  efficiency  no sample: no task finished in 7 days",
+		m.sample
+			? `  quality     ${percent(right, m.sample)} of the latest finished tasks needed no later fix (target >= ${100 * TARGETS.quality}%)${m.reworked.length ? ` reworked: ${m.reworked.join(", ")}` : ""}${miss(right / m.sample < TARGETS.quality)}`
+			: "  quality     no sample: no task finished",
 		`  completion  ${percent(m.met, m.due)} of exits due by phase ${m.phase} are met, ${m.allMet}/${m.all} overall (target 100% to leave the phase)`,
 	];
+}
+
+/** An open PR is in no measure until it merges, so the slowest ones are flagged here. */
+export function describeOpen(pr, now) {
+	const hours = (now - Date.parse(pr.created_at)) / HOUR;
+	return `  ${pr.title} ${pr.html_url} (open ${hours.toFixed(1)}h)${hours > TARGETS.hours ? "  << misses target" : ""}`;
 }
 
 /** Our own comments. The repository is public, so only its members' count, and the external seat cannot stand in for us. */
@@ -214,7 +219,7 @@ function main([command, ...args]) {
 		const { ready, human, blocked } = nextTasks(plan, prs.map((pr) => pr.title));
 		const line = (task) => `  ${task.id} ${task.what}`;
 		console.log([`phase ${plan.phase}`, ...describeMeasures(measures(plan, all, Date.now()))].join("\n"));
-		console.log(["in flight:", ...prs.map((pr) => `  ${pr.title} ${pr.html_url} (updated ${pr.updated_at})`)].join("\n"));
+		console.log(["in flight:", ...prs.map((pr) => describeOpen(pr, Date.now()))].join("\n"));
 		console.log(["external opinions to answer first:", ...opinions.map((issue) => `  ${issue.title} ${issue.html_url}`)].join("\n"));
 		console.log(["ready:", ...ready.map(line)].join("\n"));
 		console.log(["waiting on a person:", ...human.map((task) => `${line(task)} (${task.owner})`)].join("\n"));

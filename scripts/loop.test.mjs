@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkPlan, checkTitle, describeMeasures, gate, measures, nextTasks } from "./loop.mjs";
+import { checkPlan, checkTitle, describeMeasures, describeOpen, gate, measures, nextTasks } from "./loop.mjs";
 
 const plan = (change = {}) => ({
 	externalReviewer: "outside",
@@ -61,35 +61,52 @@ test("next offers only unblocked, unclaimed work", () => {
 	assert.deepEqual(ids(nextTasks(plan({ phase: 0 }), []).ready), []);
 });
 
-test("measures come from the plan and merged PRs, and cannot be raised by redoing work", () => {
+test("measures come from the plan and merged PRs", () => {
 	const now = Date.parse("2026-01-10T00:00:00Z");
 	const pr = (title, day, hours) => {
 		const merged = Date.parse(`2026-01-${day}T00:00:00Z`);
 		return { title, merged_at: new Date(merged).toISOString(), created_at: new Date(merged - hours * 3_600_000).toISOString() };
 	};
+	const done = (...ids) => ids.map((id) => ({ id, phase: 1, exits: ["A1"], done: true }));
 	const subject = plan({
 		exits: [{ id: "A1", phase: 1, met: ["x"] }, { id: "A2", phase: 1 }, { id: "A3", phase: 2 }],
-		tasks: ["P1-1", "P1-2", "P1-3"].map((id) => ({ id, phase: 1, exits: ["A1"], done: true })).concat({ id: "P1-4", phase: 1, exits: ["A2"] }),
+		tasks: [...done("P1-1", "P1-2", "P1-3", "P1-5"), { id: "P1-4", phase: 1, exits: ["A2"] }],
 	});
+	// Newest first, as GitHub lists them.
 	const history = [
-		pr("feat(P1-1): x", "01", 100), // older than the window: still counts for quality, not for efficiency
-		pr("fix(P1-2): the task itself is a fix", "05", 2),
-		pr("docs(P1-2): more", "06", 4),
-		pr("feat(P1-3): x", "07", 6),
-		pr("feat(P1-4): one slice, not done", "08", 30),
-		{ title: "feat(P1-3): abandoned", merged_at: null, created_at: "2026-01-09T00:00:00Z" },
 		pr("docs: no task", "09", 500),
+		pr("feat(P1-4): one slice, not done", "08", 300),
+		{ title: "feat(P1-3): abandoned", merged_at: null, created_at: "2026-01-01T00:00:00Z" },
+		pr("feat(P1-3): x", "07", 3),
+		pr("docs(P1-5): last slice", "06", 1), // finished now, though its first slice is older than the window
+		pr("fix(P1-2): the task itself is a fix", "05", 9),
+		pr("feat(P1-5): first slice", "02", 19),
+		pr("feat(P1-1): x", "01", 100),
 	];
 	const m = measures(subject, history, now);
-	assert.deepEqual([m.medianHours, m.mergedPrs, m.finished, m.done, m.reworked], [5, 4, 2, 3, []]);
+	assert.deepEqual([m.finished, m.medianHours, m.sample, m.reworked], [3, 9, 4, []]);
 	assert.deepEqual([m.met, m.due, m.allMet, m.all], [1, 2, 1, 3]);
-	assert.doesNotMatch(describeMeasures(m).join("\n"), /below target/);
+	assert.doesNotMatch(describeMeasures(m).join("\n"), /misses target/);
 
-	const again = measures(subject, [...history, pr("fix(P1-3): it broke", "09", 1), pr("revert(P1-1): x", "09", 1)], now);
-	assert.deepEqual([again.finished, again.done, again.reworked], [2, 3, ["P1-1", "P1-3"]]);
-	assert.match(describeMeasures(again)[1], /33% \(1\/3\).*reworked: P1-1, P1-3.*below target/);
-	assert.match(describeMeasures(measures(subject, [pr("feat(P1-1): x", "09", 25)], now))[0], /below target/);
+	const again = measures(subject, [pr("fix(P1-3): it broke", "09", 1), pr("revert(P1-1): x", "09", 1), ...history], now);
+	assert.deepEqual([again.finished, again.sample, again.reworked], [3, 4, ["P1-1", "P1-3"]], "rework is not another finished task");
+	assert.match(describeMeasures(again)[1], /50% \(2\/4\).*reworked: P1-1, P1-3.*misses target/);
+
+	const slow = [pr("feat(P1-1): x", "05", 200)];
+	const padded = [pr("docs(P1-1): y", "07", 0.1), pr("docs(P1-1): z", "06", 0.1), ...slow];
+	assert.match(describeMeasures(measures(subject, slow, now))[0], /median 200.0h.*misses target/);
+	assert.match(describeMeasures(measures(subject, padded, now))[0], /median 200.2h.*misses target/);
 	assert.match(describeMeasures(measures(subject, [], now)).join("\n"), /efficiency  no sample[^]*quality     no sample/);
+
+	// Quality looks at the latest 20 tasks, so an old mistake stops counting once enough work went right.
+	const ids = Array.from({ length: 21 }, (_, index) => `P1-${index + 1}`);
+	const long = ids.map((id, index) => pr(`feat(${id}): x`, String(index + 1).padStart(2, "0"), 1)).concat(pr("fix(P1-1): x", "22", 1));
+	assert.deepEqual(measures(plan({ tasks: done(...ids) }), long, now).reworked, []);
+	assert.deepEqual(measures(plan({ tasks: done(...ids.slice(0, 20)) }), long, now).reworked, ["P1-1"]);
+
+	const open = { title: "feat(P1-4): x", html_url: "", created_at: "2026-01-09T00:00:00Z" };
+	assert.doesNotMatch(describeOpen(open, now), /misses/);
+	assert.match(describeOpen(open, now + 1), /misses target/);
 });
 
 test("a title that changes behaviour claims a known task", () => {

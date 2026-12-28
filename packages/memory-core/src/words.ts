@@ -35,12 +35,14 @@ export const everyday = (word: string): boolean => CJK.test(word) && [...word].e
 
 /**
  * Whether a text says a term: every word of it, in any English form and wherever it stands. 数据库的端口 says 数据库端口,
- * and "deploying the invoices" says "deploy invoice", but 今天天气 does not say 天天.
+ * and "deploying the invoices" says "deploy invoice", but 今天天气 does not say 天天. A Chinese term of three characters or
+ * more is said wherever it is written: the dictionary finds no 路由器 in 路由器重启.
  */
 export function sayer(text: string): (term: string) => boolean {
 	const said = new Set(tokens(text));
 	const stems = new Set([...said].filter((word) => !COMMON.has(word)).map(stem));
 	return (term) => {
+		if (/^\p{Script=Han}{3,}$/u.test(term) && text.includes(term)) return true;
 		const wanted = tokens(term);
 		return wanted.some((word) => !COMMON.has(word)) && wanted.every((word) => (COMMON.has(word) ? said.has(word) : stems.has(stem(word))));
 	};

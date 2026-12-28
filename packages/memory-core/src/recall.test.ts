@@ -83,6 +83,8 @@ test("a request recalls what it names, in either language", (t) => {
 		"点点几岁了": "fish",
 		"ask the PM about this": "pm",
 		"CA 什么时候过期": "ca",
+		"写个 API 测试": "test",
+		"路由器重启了还是上不了网": "router",
 		"出行怎么安排": "travel",
 		"数据库的端口是多少": "hermes port postgres",
 		"what's the port of the database": "hermes port postgres",
@@ -105,7 +107,7 @@ test("a request that names nothing on record recalls nothing, whatever everyday 
 	const requests = `继续|好的，谢谢|?|不要这样写|先不要动|不要紧|我的天|这是我的问题吗|都要|每次都这样|用不用重启|没了|什么时候|该走了|换个说法|再短一点|那就算了|你能做什么
 		今天天气怎么样|帮我看看这个有什么问题|把这首诗翻译成法语|12 月 28 日提醒我开会|6月1日有空吗|60 岁能买什么保险|下午三点半叫我|明天天气如何|上周报销到账了吗|今晚吃什么|1+1 等于几|二楼的灯坏了，这个问题怎么反映
 		run it|running it again|is it still running?|it keeps failing|makes sense|it works now|who called?|before that, run it|write a new script to rename files|create a new project for the landing page
-		what time is it in Tokyo|Write a haiku about autumn leaves|I'll do it later|we've always done 5 of those|that's not what I meant|make it shorter|looks good, thanks!|set up a home assistant|remind me to call mom at 5 pm|take care of it|I can't, he won't|写个 API 测`;
+		what time is it in Tokyo|Write a haiku about autumn leaves|I'll do it later|we've always done 5 of those|that's not what I meant|make it shorter|looks good, thanks!|set up a home assistant|remind me to call mom at 5 pm|take care of it|I can't, he won't`;
 	for (const request of requests.split(/\||\n\t*/u)) assert.equal(names(request), "", request);
 	assert.equal(names(`${"x ".repeat(5_000)}NAS${" x".repeat(5_000)}`), "", "the middle of a long paste");
 	assert.deepEqual(empty(t).ask("路由器"), []);
@@ -145,7 +147,7 @@ test("a name leads to the memory that completes the answer, and only to that one
 	assert.deepEqual(found[1]!.matched, ["port"]);
 	assert.deepEqual(ask("which port does the Hermes database cluster use", 1), ["Hermes keeps its data in PostgreSQL"]);
 	// What else is said of the name, or in the request, does not stand in the way.
-	add("PostgreSQL 我的密码不要写在这里，don't");
+	add("PostgreSQL 我的密码不要写在这里，don't, it's mine");
 	for (const request of ["what's the port of Hermes", "我的 Hermes 端口是多少来着", "Hermes 的端口不要写死", "don't guess the port of Hermes"])
 		assert.deepEqual(ask(request), ["Hermes keeps its data in PostgreSQL", "PostgreSQL listens on port 5433，端口不能改"], request);
 	assert.deepEqual(ask("我的 Hermes 不要动"), ["Hermes keeps its data in PostgreSQL"]);
@@ -166,8 +168,8 @@ test("of several that share the name the one that says most of the request compl
 test("neither an ordinary word nor a name that is everywhere leads from one memory to another", (t) => {
 	const { add, ask } = empty(t);
 	for (let i = 0; i < 40; i++) add(`Book ${i} is on a shelf`);
-	add("The blog is written in Astro", ["blog"]);
-	add("The port of Grafana is 3000", ["Grafana"]);
+	add("The blog is written in Astro", ["blog", "website"]);
+	add("The website of Grafana is on port 3000", ["Grafana"]);
 	assert.deepEqual(ask("which port does the blog listen on"), ["The blog is written in Astro"]);
 	add("Invoices are kept on the NAS", ["invoices"]);
 	for (let i = 0; i < 6; i++) add(`The NAS has a share for project ${i}`);

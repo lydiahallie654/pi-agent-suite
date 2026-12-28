@@ -49,6 +49,10 @@ CREATE VIRTUAL TABLE memory_words USING fts5 (words, content='', contentless_del
 /** How the user wants things done; how something is; where a piece of work stands. */
 export type MemoryKind = "preference" | "fact" | "state";
 
+/** What makes a preference a habit: said in this many sessions, the first and the last this far apart. */
+const HABIT_SESSIONS = 3;
+const HABIT_SPAN = 7 * 24 * 60 * 60 * 1000;
+
 /** After this many replies that could not be read, a message is passed over so the ones after it can be learned from. */
 const MAX_BAD_REPLIES = 3;
 
@@ -249,6 +253,23 @@ export class MemoryStore {
 			.prepare("SELECT memories.* FROM memory_words JOIN memories ON memories.id = memory_words.rowid WHERE memory_words MATCH ? ORDER BY bm25(memory_words), memories.id LIMIT ?")
 			.all(query, limit)
 			.map(toMemory);
+	}
+
+	/**
+	 * The preferences the user keeps coming back to, to follow in every session. Counted from the evidence and never asked
+	 * of a model: a Dream that merges what was said in different words adds up its sessions, and undoing it, or correcting
+	 * the preference, takes effect here at once.
+	 */
+	habits(): (Memory & { sessions: number })[] {
+		return this.db
+			.prepare(
+				`SELECT memories.*, count(DISTINCT session) AS sessions FROM memories
+				JOIN evidence ON evidence.memory = memories.id JOIN messages ON messages.id = evidence.message
+				WHERE retired_at IS NULL AND kind = 'preference' GROUP BY memories.id
+				HAVING count(DISTINCT session) >= ? AND max(at) - min(at) >= ? ORDER BY memories.id`,
+			)
+			.all(HABIT_SESSIONS, HABIT_SPAN)
+			.map((row) => ({ ...toMemory(row), sessions: Number(row.sessions) }));
 	}
 
 	/** Memories in use that no Dream has looked at yet. */

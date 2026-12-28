@@ -2,7 +2,7 @@ import type { Usage } from "@earendil-works/pi-ai";
 import { ask, listIn, UnreadableReply, type MemoryHost } from "./host.ts";
 import { asMemory } from "./learn.ts";
 import type { Memory, MemoryStore, NewMemory } from "./store.ts";
-import { words } from "./words.ts";
+import { day, words } from "./words.ts";
 
 /** Memories shown in one call, and in one group of it. */
 const CALL_MEMORIES = 40;
@@ -70,7 +70,7 @@ export async function dream(store: MemoryStore, host: MemoryHost, signal: AbortS
 		for (const group of groups) if (batch.flat().length + group.length <= CALL_MEMORIES) batch.push(group);
 		const shown = batch.flat();
 
-		const input = batch.map((group) => ({ records: group.map(({ id, kind, content }) => ({ id, kind, content, said: new Date(saidAt(store, id)).toISOString().slice(0, 10) })) }));
+		const input = batch.map((group) => ({ records: group.map(({ id, kind, content }) => ({ id, kind, content, said: day(saidAt(store, id)) })) }));
 		const answer = await ask(host, PROMPT, JSON.stringify({ groups: input }), signal);
 		if (!answer) return total;
 		// The user has corrected one of them meanwhile: look again.

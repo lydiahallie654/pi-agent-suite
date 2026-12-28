@@ -9,14 +9,15 @@
 		{ "id": "A1", "phase": 1, "what": "没有 Pi Durable、没有 API key 的 Node 进程里，memory-core 的捕获、学习、召回、Dream、undo 全流程跑通；undo 精确恢复 Dream 之前的内容" },
 		{ "id": "A2", "phase": 1, "what": "Dream 合并途中 SIGKILL 后重启，记忆库可正常打开，没有半批结果；续跑不重复合并" },
 		{ "id": "A3", "phase": 2, "what": "L2 审批休眠时 SIGKILL 后重启仍挂起，不重复推送，截止时间不变；批准后续跑且只执行一次；Code Mode 脚本发起的调用同样成立" },
-		{ "id": "A4", "phase": 3, "what": "非授权用户点击不投递信号；批准后参数被改写，旧批准无效，需重新审批" },
+		{ "id": "A4", "phase": 3, "what": "非授权用户点击不投递信号；批准后参数被改写，旧批准无效，需重新审批；外部 Side Chat 会话没有 bash、文件工具与记忆" },
 		{ "id": "A5", "phase": 2, "what": "不可重放的外部操作发出后崩溃，重启绝不自动重试，模型收到 interrupted 并如实回报，再次调用需重新审批" },
 		{ "id": "A6", "phase": 2, "what": "FREEZE 中止正在运行的工具、生成与后台任务，阻断后续调用；只在等审批的会话冻结期间重启也不丢，解冻后仍可批准" },
-		{ "id": "A7", "phase": 2, "what": "主会话读网页、执行 bash、访问任意域名、委派调研都自动放行；发邮件等外部不可逆动作进入休眠审批；调研、巡检与外部 Side Chat 会话没有 bash，外部 Side Chat 也没有文件工具与记忆" },
+		{ "id": "A7", "phase": 2, "what": "主会话读网页、执行 bash、访问任意域名、委派调研都自动放行；发邮件等外部不可逆动作进入休眠审批；调研与巡检会话没有 bash" },
 		{ "id": "A8", "phase": 2, "what": "只捕获用户本人的消息，外部网页里的恶意规则文本不进入长期记忆" },
 		{ "id": "A9", "phase": 3, "what": "主动巡检无增量时零 token 退出，不打扰人" },
 		{ "id": "A10", "phase": 4, "what": "不稳定的工具链不产生 Skill 草案；达标草案批准后不重启生效，并能精确回滚" },
-		{ "id": "A11", "phase": 3, "what": "手机与浏览器端完整跑通「巡检 → 交付 → 一键审批」闭环" }
+		{ "id": "A11", "phase": 3, "what": "手机与浏览器端完整跑通「巡检 → 交付 → 一键审批」闭环" },
+		{ "id": "A12", "phase": 4, "what": "预算优先级压测：预算紧张时按方案的优先级限流，前台对话最后受影响" }
 	],
 	"tasks": [
 		{ "id": "P0-1", "phase": 0, "what": "搭建 L5 自动开发环境", "exits": ["E1"], "done": true },
@@ -27,6 +28,6 @@
 		{ "id": "P1-3", "phase": 1, "what": "memory-core 召回：主题相关性过滤，衰减排序，实体关联补全，explain() 溯源", "exits": ["A1"], "needs": ["P1-1"] },
 		{ "id": "P1-4", "phase": 1, "what": "memory-core Dream：确定性去重，模型合并退役，每批一个事务并记录进度，中断后续跑不重复合并，preview/undo", "exits": ["A1", "A2"], "needs": ["P1-2"] },
 		{ "id": "P1-5", "phase": 1, "what": "memory-core Habits：由宿主计数，从跨会话的重复证据得出，随 Dream 更新", "exits": ["A1"], "needs": ["P1-4"] },
-		{ "id": "P1-6", "phase": 1, "what": "Phase 1 验收：A1 的端到端测试；A2 用真实子进程在合并途中 SIGKILL；并照方案把 Phase 2 拆成任务", "exits": ["A1", "A2"], "needs": ["P1-3", "P1-5"] }
+		{ "id": "P1-6", "phase": 1, "what": "Phase 1 验收：A1 的端到端测试；A2 用真实子进程在合并途中 SIGKILL；并照方案把 Phase 2 拆成任务，含没有单独出口的 Vault 与 SecretRedactor", "exits": ["A1", "A2"], "needs": ["P1-3", "P1-5"] }
 	]
 }

@@ -282,20 +282,21 @@ async function thawedEarly(home: string, model: FauxResponseStep[], tools = exte
 	return { harness, governance, more, submission, bob, ann, freezing, finish };
 }
 
-test("a freeze that is still waiting for a slow tool leaves alone what starts or is approved after the thaw", async (t) => {
-	const home = temporary(t);
-	const { harness, governance, more, submission, bob, ann, freezing, finish } = await thawedEarly(home, [calls("work", {}), answers()]);
-	const other = await more();
-	await eventually(() => lines(home, "work")[0]);
-	assert.equal(await governance.decide(harness, { ...bob, allow: true }, context), "delivered");
-	await submission.wait(context);
-	assert.equal(await governance.decide(harness, { ...ann, allow: true }, context), "closed");
-	finish();
-	assert.deepEqual(await freezing, { cancelled: [ann] });
-	assert.deepEqual([lines(home, "work"), lines(home, "sent")], [["started"], ["bob"]]);
-	await other.abort(context);
-	await harness.close(context);
-});
+for (const allow of [true, false])
+	test(`a freeze that is still waiting for a slow tool leaves alone what starts or is ${allow ? "approved" : "refused"} after the thaw`, async (t) => {
+		const home = temporary(t);
+		const { harness, governance, more, submission, bob, ann, freezing, finish } = await thawedEarly(home, [calls("work", {}), answers()]);
+		const other = await more();
+		await eventually(() => lines(home, "work")[0]);
+		assert.equal(await governance.decide(harness, { ...bob, allow }, context), "delivered");
+		await submission.wait(context);
+		assert.equal(await governance.decide(harness, { ...ann, allow: true }, context), "closed");
+		finish();
+		assert.deepEqual(await freezing, { cancelled: [ann] });
+		assert.deepEqual([lines(home, "work"), lines(home, "sent")], [["started"], allow ? ["bob"] : []]);
+		await other.abort(context);
+		await harness.close(context);
+	});
 
 test("a call that was sent between two freezes was not cancelled by either", async (t) => {
 	const home = temporary(t);

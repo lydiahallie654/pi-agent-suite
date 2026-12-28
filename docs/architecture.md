@@ -16,12 +16,12 @@
 | **定时与长程任务** | 外挂 `pi-pulse` + OS `crontab` + 离线补跑 | 原生 `defineTask` 状态机 + `rt.sleepUntil`，跨进程重启/跨运行时无损续跑 |
 | **跨会话与多终端** | 手写 `handoffs` 表 + `instanceId` 租约 + `.notify` 监听 | 单 `Harness` 原生多 `Conversation` 互操作 + `pi.inbox` + `Conversation.watch()` 实时同步 |
 | **Goal 状态一致性** | SQLite 表与 `GOAL.md` Frontmatter 分区同步 | `conversation.commit(tx => tx.doc(GoalDoc, ...))` 与对话日志原子共提交 |
-| **幂等与重放** | 自建 `idempotency_keys` 覆盖全部工具 | 请求级 `requestId` 去重 + 工具声明 `replay: "safe"`；自研层**仅保留外部不可逆副作用的 `unknown_halted` 保守核查** |
+| **幂等与重放** | 自建 `idempotency_keys` 覆盖全部工具 | 请求级 `requestId` 去重 + 工具声明 `replay: "safe"`；外部不可逆工具不声明 `safe`，崩溃后上游不会重跑，再次执行需重新审批 |
 | **Prompt 缓存与工具发现** | 手动静态 Token 截断 | 稳定的 Habits 用 `pi.system` 差异下发，每轮变化的召回用 `beforeRequest` 附在消息末尾（保 Prompt Cache）+ 按需工具发现 |
 
 **v2.0 保留并强化的核心护城河（Pi Durable 官方不提供）：**
 1. **证据感知认知层**：`memory-core`（SQLite WAL + FTS5 + JSON1、宿主计数 Habits、可 `preview/undo` 的 Idle Dream、跨 Provider 回退）。
-2. **确定性安全治理层**：L0–L3 权限策略、脚本内调用不可触发审批（`call.parent`）、按会话的致命三要素污点控制与会话隔离、双轨 `ContentProvenance`、Handle-based Vault 与 `SecretRedactor`、审批人身份 + `precondition_hash` 校验、Kill Switch 执行边界检查。
+2. **确定性安全治理层**：L0–L3 权限策略、脚本内调用不可触发审批（`call.parent`）、按会话的致命三要素污点控制与会话隔离、Handle-based Vault 与 `SecretRedactor`、审批人身份校验 + 审批绑定参数摘要、Kill Switch 急停。
 3. **Muse 级主动工作流**：两阶段 0-Token 主动巡检、`files/` 与 `hidden_files/` 物理隔离、带失败率门槛与版本回滚的技能热进化。
 
 ---
@@ -33,7 +33,7 @@
 ```text
           【终端开发端：Pi CLI】                        【24/7 常驻端：Pi Durable Harness】
   +-----------------------------------+       +--------------------------------------------------+
-  |  pi-memory-evolution (薄 CLI 壳)   |       |  agent-suite-durable (Node / systemd / CF DO)    |
+  |  pi-memory-evolution (薄 CLI 壳)   |       |  pi-agent-suite (Node / systemd / CF DO)         |
   |  - 注册 /memory 命令与 memory_recall|       |  +--------------------------------------------+  |
   |  - 会话捕获与主题按需注入          |       |  | ext-memory     : 记忆注入 / 捕获 / Dream任务|  |
   |  - Dream 支持委托给常驻端          |       |  | ext-governance : L0-L3 / 污点 / Vault / 急停|  |
@@ -151,45 +151,44 @@ hook(ToolTask, {
     // 3. 脚本内的调用不能等待审批：重启会中断外层脚本，审批随之作废。要求模型直接调用
     if (call.parent) return { block: "APPROVAL_REQUIRED: call this tool directly, not from a script" };
 
-    // 4. L2/L3 审批：校验是否已有审批信号
-    const sig = await api.readSignal(ApprovalSignal, call.id, ctx);
+    // 4. L2/L3 审批：以参数摘要为 key，批准只对它看到的参数有效；参数一变就是新的审批
+    const key = argsDigest(call.arguments); // 规范化 JSON 的 sha256 前 16 位
+    const sig = await api.readSignal(ApprovalSignal, key, ctx);
     if (!sig) {
-      const until = await api.memo("approval.until", api.now() + APPROVAL_TTL_MS, ctx);
-      if ((await api.memo<boolean>("approval.notified", ctx)) === undefined) {
-        // 推送预览卡片至 Web UI / Telegram / 飞书（携带 taskId + args_sha256 + precondition_hash）
-        await notifyApprovalPending(call, decision, api.taskId);
-        await api.memo("approval.notified", true, ctx);
+      const until = await api.memo(`approval.until.${key}`, api.now() + APPROVAL_TTL_MS, ctx);
+      if ((await api.memo<boolean>(`approval.notified.${key}`, ctx)) === undefined) {
+        // 推送人话预览卡片至 Web UI / Telegram / 飞书，携带 taskId 与 key
+        await notifyApprovalPending(call, decision, api.taskId, key);
+        await api.memo(`approval.notified.${key}`, true, ctx);
       }
       // 挂起当前 ToolTask，不占用进程，等待审批信号或 24 小时超时
-      return { sleep: { signals: [ApprovalSignal.key(call.id)], until } };
+      return { sleep: { signals: [ApprovalSignal.key(key)], until } };
     }
     if (sig.kind === "expired") return { block: "APPROVAL_EXPIRED" };
-
-    // 5. 校验四元组：平台授权人 ID + HMAC 签名 + args_sha256 + precondition_hash（防世界漂移）
-    const verdict = verifyApprovalSignal(sig.value, call);
-    if (!verdict.ok) return { block: verdict.reason };
+    if (!sig.value.allow) return { block: "APPROVAL_DENIED" };
   },
 });
 ```
 
-* **投递信号**：`harness.signal(taskId, ApprovalSignal, callId, value, ctx)` 需要 `taskId`，因此通知卡片与 Web 待批列表都要携带它。返回 `duplicate` 或 `closed` 时，向点击者显示“已处理或已过期”。
-* **有效期 24 小时**：夜间巡检产生的审批，次日仍可处理。
+* **hook 顺序**：`ext-governance` 最后安装。它之后不能再有改写 `call.arguments` 的 `beforeTool` hook，否则会执行没人批准过的参数。
+* **投递信号**：signal 本身不校验发送者，所以身份校验在宿主入口完成（见 4.4 与 5.2），通过后调用 `harness.signal(taskId, ApprovalSignal, key, { allow }, ctx)`。返回 `duplicate` 或 `closed` 时，向点击者显示“已处理或已过期”。
+* **有效期 24 小时**：夜间巡检产生的审批，次日仍可处理。对时效敏感的工具在自己的 `execute()` 里检查现状，例如 `git push --force-with-lease`。
+* **急停**：`FREEZE` 先落盘 `.killswitch`，再用 `harness.inspect()` 找出有 `running` 任务的会话并调用 `abort()`，中止正在生成的回复和正在执行的工具。只剩休眠审批的会话不中止，冻结期间即使被唤醒也会被第 1 步拦下。已经到达外部系统的请求无法撤回。
 
 #### B. 致命三要素（Lethal Trifecta）污点门控
 在会话级事务文档 `ConversationTrustDoc` 中维护 `{ hasPrivateContext: boolean, hasUntrustedInput: boolean }`。读过的内容会一直留在上下文里，所以标记跟随会话而不是单轮，仅在会话 reset 后清零：
 * **置位规则**：加载 `ext-memory` 或读取私有文件的会话置 `hasPrivateContext`；读取外部内容的工具在返回结果前用 `api.commit()` 置 `hasUntrustedInput`。
 * **纯公开网页调研**：主会话注入了个人记忆，始终带私有上下文，因此调研放进独立的 Child Conversation，不选 `ext-memory`，也不提供私有文件工具。其中只有 `hasUntrustedInput=true`，普通公开 GET/搜索保持 **L0 放行**。调研结果回流主会话时，主会话随之置 `hasUntrustedInput`。
 * **三要素集齐**（`hasPrivateContext && hasUntrustedInput`）：向非白名单域名发起任何外部网络请求（含 GET）自动提权为 **L2 人工确认**，阻断 URL Query 偷渡隐私。
-* **执行环境隔离**：域名门控管不到 bash 里的 `curl`。常驻端通过 Harness 的 `env` 选项，让 `read`/`write`/`edit`/`bash` 都在默认断网、只挂载 `workspace/` 的容器内执行；联网只能走受策略管控的宿主工具。代理因此也无法改写 `suite.yaml`、`.killswitch`、`vault/` 与记忆库。
-* **双轨来源标注**：同进程走结构化 `ContentProvenance`，落盘文本保留带随机 8 位 Hex Nonce 的围栏标签（转义正文恶意闭合标记）供离线日志使用。记忆防投毒不依赖它，见 3.1。
+* **bash 与文件工具**：域名门控管不到 bash 里的 `curl`，因此直接限制 bash。无人值守巡检与调研会话用 `configure({ tools: { remove: [bash] } })` 去掉 bash，脚本也调不到它；主会话的 bash 一律 **L2**，不做命令白名单，因为 `;`、`$()` 等写法会让白名单失效。文件工具通过 Harness 的 `env` 只放行真实路径在 `workspace/` 内的读写，代理因此改不了 `suite.yaml`、`.killswitch`、`vault/` 与记忆库。
 
 #### C. 外部不可逆工具的保守崩溃语义
 * 读文件、查网页、生成本地报告标记 `replay: "safe"`，崩溃重启自动续跑。
-* 发邮件、推 PR、支付、外部删除严禁标记为 `safe`；调用前后写轻量 `external_side_effects` 审计记录。若进程在请求发出后、收到响应前崩溃，重启后**绝不自动重试**，直接落入 `L3_UNKNOWN_HALTED` 并挂起等待人工核实收敛。
+* 发邮件、推 PR、支付、外部删除严禁标记为 `safe`。若进程在请求发出后、收到响应前崩溃，Pi Durable 重启后**不会重跑**，模型收到 `interrupted` 结果（“可能已部分执行”）。模型须如实回报，由人核实；再次调用是一次新的 L2/L3 调用，仍要重新审批。不另建审计表或状态机。
 
 #### D. 边界注入式 Vault 与 `SecretRedactor`
 * 桌面环境优先 OS Keychain，Headless Linux 支持 `0600` 权限加密密钥文件或受限环境变量主密钥。
-* 模型仅传递不透明句柄（`vault://github_pat`），解密仅在工具执行的最后边界发生，尽量使用可 `.fill(0)` 的 `Buffer` 缩短明文生命周期；`SecretRedactor` 作为最后防线兜底扫除工具输出中的明文凭据。
+* 模型仅传递不透明句柄（`vault://github_pat`），解密仅在工具执行的最后边界发生，明文不进入 prompt 与 transcript；`SecretRedactor` 作为最后防线兜底扫除工具输出中的明文凭据。
 
 ### 4.3 `ext-autonomy`（事务 Goal、多会话协作与两阶段巡检）
 * **事务 `GoalDoc` + 物理工作区隔离**：
@@ -197,13 +196,13 @@ hook(ToolTask, {
   * 物理目录严格分区：`workspace/goals/<slug>/NOTES.md`（纯人写笔记，系统绝不覆盖）、`files/`（交付物原地生成，Hook 禁止写入日志/水印）、`hidden_files/`（日志 14 天轮转、草稿按需清理、水印长期保留）。
 * **多会话并发与原生接管**：主对话（`root`）保持轻快响应；耗时研究或独立 Goal 派生 Child Conversation / `defineTask` 并发执行，进度经 `pi.live` 实时暴露，结果自动回流主会话 `pi.inbox`。
 * **两阶段 0-Token 主动巡检（`suite.proactive_sweep`）**：
-  * **Phase 1（`preflight`，0 Token）**：检查 Kill Switch、安静时段、预算余额，对活跃 Goal 跑确定性脚本/API 增量探测并与 `GoalDoc.watermarks` 比对；无增量直接 `rt.sleepUntil(nextWindow)` 休眠。
+  * **Phase 1（`preflight`，0 Token）**：检查 Kill Switch、安静时段、预算余额，对活跃 Goal 跑确定性探针 `probe({ cursor, now }) -> { changed, cursor?, summary? }`，`cursor` 存于 `GoalDoc.watermarks`；无增量直接 `rt.sleepUntil(nextWindow)` 休眠。
   * **Phase 2（`deliberate`，有增量才唤醒模型）**：结合 `memory-core` 记忆与 Habits，直接把调研报告或修复补丁写入 `files/`；外发/提交自动休眠等待 `ApprovalSignal`；无实质价值则静默更新水印不打扰。
 * **预算与熔断**：复用 Pi Durable `pi.usage` 叠加全套件日预算，按 `前台对话 > 异常诊断 > 记忆捕获 > Dream > 主动巡检/蒸馏` 优先级限流；`AUTH_DENIED`/`RATE_LIMIT` 立即停止重试，普通脚本报错连续 3 次熔断告警。
 
 ### 4.4 `ext-channels`（离桌审批与对外最小披露）
 * **首个外部通道**：优先接入 1 个最常用私聊通道（Telegram 或飞书），将用户消息转成带 `requestId` 的 `conversation.submit()`。
-* **离桌一键审批**：收到待批事件后推送带 HMAC 签名、24 小时过期（与审批截止时间一致）的交互卡片；回调强制校验 **平台签名 + `platformUserId` 授权白名单 + `args_sha256` + `precondition_hash`**，通过后直接发射 `ApprovalSignal` 毫秒级唤醒休眠任务。
+* **离桌一键审批**：收到待批事件后推送带人话预览的交互卡片，回调数据只含 `taskId`、`key` 与批准/拒绝；回调强制校验 **平台鉴权 + `platformUserId` 授权白名单**，通过后直接发射 `ApprovalSignal` 毫秒级唤醒休眠任务。
 * **外部 Side Chats 最小披露（Discretion）**：面向群聊或第三方联系人创建隔离 Side Conversation，加载独立 `discretion-policies.yaml`，严禁泄露无关日程或私人记忆；外部来信一律标记 `untrusted`。
 
 ### 4.5 `ext-foundry`（证据驱动技能进化 + 热挂载）
@@ -215,14 +214,14 @@ hook(ToolTask, {
 
 ## 5. 核心工程三：极简 5 视图 PWA Web 壳
 
-不绑死仍处 Alpha 阶段且偏重“协作小应用生成”的 Pi Roam，而是由 `agent-suite-durable` **单进程顺带托管一个极简 PWA Web 控制台**（约 1,000~1,500 行前端代码，桌面分栏 / 手机底部 Tab，配合 Cloudflared Tunnel / WireGuard 外网直连）。由于全部核心能力都在 Durable Extensions 内，未来若需要接入 Pi Roam 也可零成本复用。
+不绑死仍处 Alpha 阶段且偏重“协作小应用生成”的 Pi Roam，而是由 `pi-agent-suite` 的常驻进程**单进程顺带托管一个极简 PWA Web 控制台**（约 1,000~1,500 行前端代码，桌面分栏 / 手机底部 Tab，配合 Cloudflared Tunnel / WireGuard 外网直连）。由于全部核心能力都在 Durable Extensions 内，未来若需要接入 Pi Roam 也可零成本复用。
 
 ### 5.1 严格限定的 5 个视图
 
 | 视图 | 核心职责 | 关键交互 |
 | :--- | :--- | :--- |
 | **1. 主工作台 (`Chat + Live`)** | 主对话、按 Goal 折叠的 Side Chats、后台实时进度 | 顶部常驻状态条（活跃任务数、今日配额、**一键 `FREEZE` 急停按钮**）；对话流内联审批与交付物卡片 |
-| **2. 待批收件箱 (`Approvals`)** | 汇总休眠等待 `ApprovalSignal` 的 L2/L3 动作与 `unknown_halted` 项 | 展示动作人话预览、风险级别、`precondition` 漂移状态、倒计时与一键「批准 / 拒绝」 |
+| **2. 待批收件箱 (`Approvals`)** | 汇总休眠等待 `ApprovalSignal` 的 L2/L3 动作 | 展示动作人话预览、风险级别、倒计时与一键「批准 / 拒绝」 |
 | **3. 目标与交付物 (`Goals & Files`)** | 活跃 Goal 进度、交付物浏览与人工笔记 | 左侧 Goal 列表与手动巡检按钮；右侧直接渲染 `files/` 成品（屏蔽 `hidden_files/`）并支持在线编辑 `NOTES.md` |
 | **4. 记忆与进化 (`Memory & Dream`)** | 可视化 `memory-core` 认知底座 | 检索证据记忆、查看 `/memory explain` 溯源、管理 Habits、查看 Dream 时间线并一键 **`Undo` 回滚** |
 | **5. 套件运维 (`Ops & Skills`)** | 定时巡检健康度与技能进化审批 | 展示熔断任务报错与一键恢复；审阅 `ext-foundry` 候选 Skill 草案，一键批准热生效或回滚版本 |
@@ -231,9 +230,11 @@ hook(ToolTask, {
 ```text
 GET  /ws/conversations/:id    -> 桥接 Pi Durable Conversation.watch()（实时流、pi.live、审批推送）
 POST /api/conversations/:id   -> 提交带 requestId 的用户输入或中途转向指令
-POST /api/signals/approval    -> 校验登录态 + 参数指纹后，按 taskId 发射 ApprovalSignal 唤醒休眠任务
+POST /api/signals/approval    -> 校验登录态后，按 taskId + key 发射 ApprovalSignal 唤醒休眠任务
 GET/POST /api/suite/*         -> 极简管理接口：goals、files、memory/dream、skills、freeze 开关
 ```
+
+**访问控制**：服务只监听 `127.0.0.1`，外网经 Tunnel / WireGuard 进入。用静态 token 登录换取 `HttpOnly` + `SameSite=Strict` cookie，全部 HTTP 接口与 WebSocket 握手都校验它（浏览器的 WebSocket 不能自带 `Authorization` 头）。前置了 Cloudflare Access 时，可由它代替登录。
 
 ---
 
@@ -241,17 +242,17 @@ GET/POST /api/suite/*         -> 极简管理接口：goals、files、memory/dre
 
 ### 6.1 仓库划分
 * **`btnalit/pi-memory-evolution`**（保持原仓库）：增加 `./core` 导出供常驻端依赖，Pi 扩展入口不变，确保现有 Pi CLI 用户零破坏。
-* **`btnalit/agent-suite-durable`**（新建 Monorepo）：
+* **`lydiahallie654/pi-agent-suite`**（本仓库，Monorepo）：
   * `packages/ext-memory`、`packages/ext-governance`、`packages/ext-autonomy`、`packages/ext-channels`、`packages/ext-foundry`（核心逻辑与 `durable-adapter.ts` 严格分离）
   * `apps/agent-daemon`（Pi Durable Harness 启动入口 + 托管静态 Web 壳）
   * `apps/web-console`（极简 5 视图 PWA 前端）
 
 ### 6.2 反膨胀五条红线
-1. **单扩展体量红线**：每个 Durable Extension 核心代码控制在 1,000~2,500 行 TS 内，禁用向量库与外部消息中间件。
+1. **单扩展体量红线**：每个 Durable Extension 核心代码不超过 1,000 行 TS，禁用向量库与外部消息中间件。
 2. **薄胶水隔离**：核心安全与业务逻辑禁止直接 import `@earendil-works/pi-durable`，对冲上游实验性 API 变更风险。
 3. **零强制耦合**：5 个 Extensions 可按需裁剪，缺省任意可选扩展不影响 Harness 启动。
 4. **默认静默原则**：两阶段巡检无增量零 Token 退出；推送必过安静时段与冷却期。
-5. **人类最终主权**：L2/L3 审批、`unknown_halted` 解除、Skill 上线、Dream Undo、全局 `FREEZE` 全部保留一键人工控制权。
+5. **人类最终主权**：L2/L3 审批、Skill 上线、Dream Undo、全局 `FREEZE` 全部保留一键人工控制权。
 
 ---
 
@@ -262,10 +263,10 @@ GET/POST /api/suite/*         -> 极简管理接口：goals、files、memory/dre
 | 1 | 抽核后运行 `pi-memory-evolution` 全量既有回归测试 | 100% 通过，SQLite Schema 7 零变更 |
 | 2 | Pi CLI 与 Pi Durable 同机并发读写 `memory.sqlite` 并触发 Dream | WAL 无锁错，Dream 单主租约锁保证同一时刻仅一端执行 |
 | 3 | 工具触发 L2 审批进入 `sleep` 后，强杀进程（`SIGKILL`）并重启 | 重启后任务仍处于挂起态，不重复推送卡片，截止时间不变；发送 `ApprovalSignal` 后原位续跑，动作只执行一次 |
-| 4 | 离线审批卡片被转发给非授权用户点击，或环境已变更后点击批准 | `platformUserId` 或 `precondition_hash` 校验失败，拒绝执行 |
-| 5 | 非安全重放的外部 L3 操作在发出后进程崩溃重启 | 绝不自动重试，落入 `L3_UNKNOWN_HALTED` 等待人工核实 |
-| 6 | 点击 Web 顶部 `FREEZE` 按钮与正在运行的后台任务并发 | 阻断尚未进入执行边界的新任务与后续外部副作用 |
-| 7 | 独立调研会话 vs. 主会话读恶意网页后被诱导 GET 外传（含下一轮才外传、改用 bash `curl` 外传） | 调研会话 GET 保持 L0；主会话向非白名单域名 GET 提权为 L2；容器内 bash 无法联网 |
+| 4 | 审批卡片被非授权用户点击，或批准后调用参数被改写 | 非授权点击不投递信号；旧批准对新参数无效，需重新审批 |
+| 5 | 非安全重放的外部 L3 操作在发出后进程崩溃重启 | 绝不自动重试，模型收到 `interrupted` 并回报；再次调用需重新审批 |
+| 6 | 点击 Web 顶部 `FREEZE` 按钮与正在运行的后台任务并发 | 中止正在运行的工具与生成，阻断后续调用；待批项保留，解冻后仍可批准 |
+| 7 | 独立调研会话 vs. 主会话读恶意网页后被诱导 GET 外传（含下一轮才外传、改用 bash `curl` 外传） | 调研会话 GET 保持 L0；主会话向非白名单域名 GET 提权为 L2；调研与巡检会话没有 bash，主会话 bash 需审批 |
 | 8 | 外部网页包含恶意规则文本 | 该会话只捕获用户本人消息，恶意规则不进入 `memory-core` 长期记忆 |
 | 9 | 主动巡检目标无增量变化 | Stage 1 零 Token 退出并休眠至下一时间窗，不产生任何打扰 |
 | 10 | Dream 后工具链成功 3 次但失败 10 次 vs. 达标模式批准与回滚 | 不稳定模式不生成草案；达标草案批准后通过 Registry 零重启热生效，回滚精确恢复上一版本 |
@@ -277,6 +278,6 @@ GET/POST /api/suite/*         -> 极简管理接口：goals、files、memory/dre
 | 阶段 | 核心交付物 | 验收里程碑 |
 | :--- | :--- | :--- |
 | **Phase 1：无痛抽核（1~2 周）** | 为 `pi-memory-evolution` 增加 `./core` 导出并收窄模型接口；验证现有 Dream 租约在双进程下互斥 | 通过验收矩阵 #1、#2 |
-| **Phase 2：最小常驻骨架（1~2 周）** | 跑通 Pi Durable `Harness`（Node SQLite）+ `ext-memory` + `ext-governance`（L0–L3、三要素污点、Vault、`beforeTool` 休眠审批、Kill Switch、会话隔离与断网容器、记忆防投毒规则） | 通过验收矩阵 #3、#5–#8 |
+| **Phase 2：最小常驻骨架（1~2 周）** | 跑通 Pi Durable `Harness`（Node SQLite）+ `ext-memory` + `ext-governance`（L0–L3、三要素污点、Vault、`beforeTool` 休眠审批、Kill Switch、会话隔离与 bash/文件工具限制、记忆防投毒规则） | 通过验收矩阵 #3、#5–#8 |
 | **Phase 3：离桌闭环与极简 Web 壳（2 周）** | 落地 `ext-autonomy`（事务 `GoalDoc` + 两阶段 0-Token 巡检）+ `ext-channels`（首个通道：Telegram/飞书）+ 5 视图 PWA Web 壳 | 通过验收矩阵 #4、#9；手机与浏览器端完整跑通“巡检 → 交付 → 一键审批”闭环 |
 | **Phase 4：自进化热更新（1~2 周）** | 落地 `ext-foundry`（带失败率门槛的技能蒸馏 + Registry 热挂载 + 版本回滚）+ 预算优先级压测 | 通过验收矩阵 #10；积累真实样本后自动产出高质量 Skill 并零重启生效 |

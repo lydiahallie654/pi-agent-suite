@@ -39,10 +39,12 @@ test("a Dream adds up what was said in different words, and undo takes the habit
 	add("提交信息写英文", [said("s1", 0, "提交信息写英文"), said("s1", 0, "英文")]);
 	add("commit message 用英文", [said("s2", 4, "commit message 用英文")]);
 	add("提交信息一律英文", [said("s3", 8, "提交信息一律英文")]);
+	let calls = 0;
 	const host: MemoryHost = {
 		models: [{ id: "first" } as Model<Api>],
 		allow: () => true,
 		complete: async (_model, _prompt, input) => {
+			assert.ok(++calls < 20, "asks without end");
 			const [group] = (JSON.parse(input) as { groups: { records: { id: number }[] }[] }).groups;
 			return { text: JSON.stringify({ operations: [{ merge: group!.records.map(({ id }) => id), kind: "preference", content: "提交信息写英文" }] }), usage };
 		},

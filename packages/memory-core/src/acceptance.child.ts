@@ -11,10 +11,13 @@ const never = new AbortController().signal;
 const usage: Usage = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 
 /** A model that answers with what `reply` makes of the input. */
-const scripted = (reply: (input: any) => object): MemoryHost => ({
+const scripted = (reply: (input: any) => object, asked = { times: 0 }): MemoryHost => ({
 	models: [{ id: "scripted" } as Model<Api>],
 	allow: () => true,
-	complete: async (_model, _prompt, input) => ({ text: JSON.stringify(reply(JSON.parse(input))), usage }),
+	complete: async (_model, _prompt, input) => {
+		assert.ok(++asked.times < 20, "asks without end");
+		return { text: JSON.stringify(reply(JSON.parse(input))), usage };
+	},
 });
 
 async function flow(): Promise<void> {

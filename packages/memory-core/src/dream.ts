@@ -49,14 +49,13 @@ export async function dream(store: MemoryStore, host: MemoryHost, signal: AbortS
 	if (!store.untidied().length && !store.dreams().some((run) => !run.finishedAt)) return undefined;
 	const total: Dreamt = { id: store.startDream(now), finished: false, merged: 0, retired: 0, dropped: 0, usage: [] };
 
-	store.transaction(() => {
-		for (const same of store.repeated()) {
-			merge(store, same, same[0]!, total.id, now);
-			total.merged++;
-		}
-	});
-
 	for (let misread = false; ; ) {
+		store.transaction(() => {
+			for (const same of store.repeated()) {
+				merge(store, same, same[0]!, total.id, now);
+				total.merged++;
+			}
+		});
 		const { groups, alone } = related(store, CALL_MEMORIES);
 		const shown = groups.flat();
 		if (!shown.length) {
@@ -69,6 +68,8 @@ export async function dream(store: MemoryStore, host: MemoryHost, signal: AbortS
 		const input = groups.map((group) => ({ records: group.map(({ id, kind, content }) => ({ id, kind, content, said: day(saidAt(store, id)) })) }));
 		const answer = await ask(host, PROMPT, JSON.stringify({ groups: input }), signal);
 		if (!answer || store.dreams().find(({ id }) => id === total.id)!.undoneAt) return total;
+		// One of them was corrected, or an earlier Dream undone, meanwhile: ask again about what there is now.
+		if (!shown.every(({ id }) => store.inUse(id))) continue;
 		let operations: Record<string, unknown>[] = [];
 		try {
 			operations = listIn(answer.text, "operations");
@@ -134,7 +135,7 @@ function apply(store: MemoryStore, operation: Record<string, unknown>, groups: r
 
 /**
  * One new memory in the place of several, with everything they rest on, and recalled by all that recalled one of them.
- * They stay on record for undo, after which no Dream does it again.
+ * It is looked at in its turn. They stay on record for undo, after which no Dream does it again.
  */
 function merge(store: MemoryStore, memories: readonly Memory[], { kind, content }: Omit<NewMemory, "evidence">, dream: number, now: number): void {
 	const terms = [...new Set(memories.flatMap((memory) => memory.terms))];

@@ -178,8 +178,8 @@ export class MemoryStore {
 		if (!evidence.length) throw new Error("a memory needs evidence");
 		return this.transaction(() => {
 			const { lastInsertRowid: id } = this.db
-				.prepare("INSERT INTO memories (kind, content, terms, created_at, made_in, tidied) VALUES (?, ?, ?, ?, ?, ?)")
-				.run(kind, content, JSON.stringify(terms), now, dream ?? null, dream ? 1 : 0);
+				.prepare("INSERT INTO memories (kind, content, terms, created_at, made_in) VALUES (?, ?, ?, ?, ?)")
+				.run(kind, content, JSON.stringify(terms), now, dream ?? null);
 			for (const item of evidence) this.addEvidence(Number(id), item);
 			this.index(Number(id), content, terms);
 			return Number(id);

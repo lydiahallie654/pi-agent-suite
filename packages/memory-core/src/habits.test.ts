@@ -23,7 +23,7 @@ function empty(t: TestContext) {
 
 test("a preference said in three sessions over a week or more is a habit", (t) => {
 	const { store, said, add, habits } = empty(t);
-	const english = add("提交信息写英文", [said("s1", 0, "提交信息写英文"), said("s2", 3, "英文提交信息")]);
+	const english = add("提交信息写英文", [said("s1", 0, "提交信息写英文"), said("s2", 8, "英文提交信息")]);
 	add("用 tab 缩进", [said("s1", 0, "用 tab"), said("s1", 8, "用 tab"), said("s1", 9, "用 tab")]);
 	add("今天先别推送", [said("s4", 0, "先别推"), said("s5", 0, "别推"), said("s6", 1, "先别推")]);
 	add("博客用 Astro", [said("s1", 0, "Astro"), said("s2", 4, "Astro"), said("s3", 9, "Astro")], "fact");

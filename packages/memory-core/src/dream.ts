@@ -1,5 +1,5 @@
 import type { Usage } from "@earendil-works/pi-ai";
-import { ask, listIn, UnreadableReply, type MemoryHost } from "./host.ts";
+import { ask, listIn, type MemoryHost } from "./host.ts";
 import { asMemory } from "./learn.ts";
 import type { Memory, MemoryStore, NewMemory } from "./store.ts";
 import { day, words } from "./words.ts";
@@ -73,21 +73,18 @@ export async function dream(store: MemoryStore, host: MemoryHost, signal: AbortS
 		const input = batch.map((group) => ({ records: group.map(({ id, kind, content }) => ({ id, kind, content, said: day(saidAt(store, id)) })) }));
 		const answer = await ask(host, PROMPT, JSON.stringify({ groups: input }), signal);
 		if (!answer) return total;
-		// The user has corrected one of them meanwhile: look again.
-		if (shown.some(({ id }) => store.memory(id)!.retiredAt)) continue;
 		let operations: Record<string, unknown>[] = [];
 		try {
 			operations = listIn(answer.text, "operations");
 			misread = false;
-		} catch (error) {
-			if (!(error instanceof UnreadableReply)) throw error;
-			// Once more; after that these memories stay as they are.
+		} catch {
+			// Unreadable. Once more; after that these memories stay as they are.
 			misread = !misread;
 			if (misread) continue;
 		}
 		store.transaction(() => {
 			for (const operation of operations) total[apply(store, operation, batch, total.id, now)]++;
-			store.tidied([...alone, ...shown.map(({ id }) => id)]);
+			store.tidied(shown.map(({ id }) => id));
 		});
 		total.usage.push(answer.usage);
 	}
@@ -123,7 +120,7 @@ function alike(a: Memory, b: Memory): boolean {
 /** Carries out one operation of a reply, if it holds. */
 function apply(store: MemoryStore, operation: Record<string, unknown>, groups: readonly Memory[][], dream: number, now: number): "merged" | "retired" | "dropped" {
 	const { merge: ids, retire: old, by } = operation;
-	const named: unknown[] = Array.isArray(ids) ? [...new Set(ids)] : [old, by];
+	const named: unknown[] = Array.isArray(ids) ? ids : [old, by];
 	const memories = groups.find((group) => group.some(({ id }) => id === named[0]))?.filter(({ id }) => named.includes(id) && !store.memory(id)!.retiredAt);
 	if (named.length < 2 || memories?.length !== named.length) return "dropped";
 	if (Array.isArray(ids)) {

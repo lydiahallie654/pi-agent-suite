@@ -34,7 +34,7 @@
   |   ext-memory     : 记忆注入 / 捕获 / Dream 任务   ---> memory-core（本仓库自带，纯 TS）      |
   |   ext-governance : L0-L3 / Vault / 急停                                                      |
   |   ext-autonomy   : Goal 文档 / 主动巡检 / 预算                                               |
-  |   ext-channels   : Telegram/飞书 + 信号审批                                                  |
+  |   ext-channels   : 飞书 + 信号审批                                                           |
   |   ext-foundry    : 证据蒸馏 + Registry 热加载                                                |
   |   [内置单进程托管：极简 5 视图 PWA Web 控制台]                                               |
   +----------------------------------------------+-----------------------------------------------+
@@ -131,7 +131,7 @@ hook(ToolTask, {
     if (!sig) {
       const until = await api.memo(`approval.until.${key}`, api.now() + APPROVAL_TTL_MS, ctx);
       if ((await api.memo<boolean>(`approval.notified.${key}`, ctx)) === undefined) {
-        // 推送预览卡片至 Web UI / Telegram / 飞书（携带 taskId + key）。
+        // 推送预览卡片至 Web UI / 飞书（携带 taskId + key）。
         // 推送失败返回 false 而不抛错（hook 抛错会直接拒绝调用）：照常休眠，Web 收件箱仍可审批，下次唤醒再推
         const sent = await notifyApprovalPending(call, decision, api.taskId, key);
         if (sent) await api.memo(`approval.notified.${key}`, true, ctx);
@@ -172,17 +172,18 @@ hook(ToolTask, {
 
 ### 4.3 `ext-autonomy`（事务 Goal、多会话协作与两阶段巡检）
 * **事务 `GoalDoc` + 物理工作区隔离**：
-  * `GoalDoc`（存 `slug`、`status`、`priority`、`acceptanceCriteria`、`watermarks`、`lastAttemptAt`、`lastSuccessAt`）随对话记录在 `conversation.commit()` 中原子提交，消除双写撕裂。
+  * `GoalDoc`（存 `slug`、`status`、`priority`、`acceptanceCriteria`、`probe`（看什么，例如网址）、`watermarks`、`lastAttemptAt`、`lastSuccessAt`）随对话记录在 `conversation.commit()` 中原子提交，消除双写撕裂。
   * 物理目录严格分区：`workspace/goals/<slug>/NOTES.md`（纯人写笔记，系统绝不覆盖）、`files/`（交付物原地生成，Hook 禁止写入日志/水印）、`hidden_files/`（日志 14 天轮转、草稿按需清理、水印长期保留）。
-* **多会话并发与原生接管**：主对话（`root`）保持轻快响应；耗时研究或独立 Goal 派生 Child Conversation / `defineTask` 并发执行，进度经 `pi.live` 实时暴露，子会话由 `background` 任务持有（或 `ownerless`），不归父会话的工具调用所有，否则急停中止父会话时会连带取消子会话的待批项，等审批期间也会卡住主会话；持有任务要休眠等待，一直处于运行中的话，急停中止它时同样会取消；结果自动回流主会话 `pi.inbox`，并使用自己的 entry kind（默认的 `pi.user` 会被记忆捕获当成用户本人的消息）。
+* **多会话并发与原生接管**：主对话（`root`）保持轻快响应；耗时研究或独立 Goal 派生 Child Conversation / `defineTask` 并发执行，每个 Goal 一个 `ownerless` 子会话，`GoalDoc` 存在其中，巡检也在里面跑；进度经 `pi.live` 实时暴露，子会话由 `background` 任务持有（或 `ownerless`），不归父会话的工具调用所有，否则急停中止父会话时会连带取消子会话的待批项，等审批期间也会卡住主会话；持有任务要休眠等待，一直处于运行中的话，急停中止它时同样会取消；结果自动回流主会话 `pi.inbox`，并使用自己的 entry kind（默认的 `pi.user` 会被记忆捕获当成用户本人的消息）；Goal 的结果只追加成条目，不引出新的回答，由第 4.4 节的主动推送告诉用户（会话空闲时要直接 `appendEntry`：`admit` 会顺带放入排队的输入并启动生成，写法见 `apps/agent-daemon/src/research.ts`）。
 * **两阶段 0-Token 主动巡检（`suite.proactive_sweep`）**：
   * **Phase 1（`preflight`，0 Token）**：检查 Kill Switch、安静时段、预算余额，对活跃 Goal 跑确定性探针 `probe({ cursor, now }) -> { changed, cursor?, summary? }`，`cursor` 存于 `GoalDoc.watermarks`；无增量直接 `rt.sleepUntil(nextWindow)` 休眠。
   * **Phase 2（`deliberate`，有增量才唤醒模型）**：结合 `memory-core` 记忆与 Habits，直接把调研报告或修复补丁写入 `files/`；外发/提交自动休眠等待 `ApprovalSignal`；无实质价值则静默更新水印不打扰。
-* **预算与熔断**：复用 Pi Durable `pi.usage` 叠加全套件日预算，按 `前台对话 > 异常诊断 > 记忆捕获 > Dream > 主动巡检/蒸馏` 优先级限流；`AUTH_DENIED`/`RATE_LIMIT` 立即停止重试，普通脚本报错连续 3 次熔断告警。
+* **预算与熔断**：复用 Pi Durable `pi.usage` 叠加全套件日预算，按 `前台对话 > 异常诊断 > 记忆捕获 > Dream > 主动巡检/蒸馏 > 外部 Side Chat` 优先级限流；`AUTH_DENIED`/`RATE_LIMIT` 立即停止重试，普通脚本报错连续 3 次熔断告警。
 
 ### 4.4 `ext-channels`（离桌审批与对外最小披露）
-* **首个外部通道**：优先接入 1 个最常用私聊通道（Telegram 或飞书），将用户消息转成带 `requestId` 的 `conversation.submit()`。
-* **离桌一键审批**：收到待批事件后推送带人话预览的交互卡片，回调数据只含 `taskId`、`key` 与批准/拒绝；回调强制校验 **平台签名 + `platformUserId` 授权白名单**，通过后直接发射 `ApprovalSignal` 毫秒级唤醒休眠任务。
+* **首个外部通道**：飞书（Victor 选定），用企业自建应用的长连接，不需要公网地址；将用户消息转成带 `requestId` 的 `conversation.submit()`，`requestId` 取飞书的 `message_id`，因为飞书可能重复推送。
+* **离桌一键审批**：收到待批事件后推送带人话预览的交互卡片，回调数据只含 `taskId`、`key` 与批准/拒绝；回调强制校验 **点击人的 `open_id` 授权白名单**（长连接在建连时鉴权，没有逐条签名），通过后直接发射 `ApprovalSignal` 毫秒级唤醒休眠任务。
+* **推什么、何时推**：用户最近一条消息来自飞书时，主会话的回答发回飞书，包括委派调研送回结论后的那次回答；主会话的审批卡片随时发。Goal 会话的交付与待批、熔断告警属于主动推送：安静时段和同一个 Goal 的冷却期内先不推，结束后合成一条，不丢弃。
 * **外部 Side Chats 最小披露（Discretion）**：面向群聊或第三方联系人创建隔离 Side Conversation，加载独立 `discretion-policies.yaml`，严禁泄露无关日程或私人记忆；外部来信不算用户本人的消息，不进入记忆。
 
 ### 4.5 `ext-foundry`（证据驱动技能进化 + 热挂载）

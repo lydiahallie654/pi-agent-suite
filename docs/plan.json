@@ -2,24 +2,32 @@
 	"about": "唯一的任务账本。规则见 CLAUDE.md，格式由 scripts/loop.mjs check 检查。",
 	"repo": "lydiahallie654/pi-agent-suite",
 	"externalReviewer": "lydiahallie654",
-	"phase": 0,
+	"phase": 1,
 	"exits": [
 		{ "id": "E1", "phase": 0, "what": "开发环境可用：CI、账本、合并门能跑，Pi Durable 的真实进程能在无 API key 下测试", "met": ["scripts/loop.test.mjs", "test/durable-resume.test.ts"] },
-		{ "id": "E2", "phase": 0, "what": "方案经独立审查后定稿，Phase 1 已按定稿拆成任务" },
-		{ "id": "A1", "phase": 1, "what": "抽核后 pi-memory-evolution 既有测试全过，SQLite schema 零变更" },
-		{ "id": "A2", "phase": 1, "what": "Pi CLI 与 Pi Durable 同机并发读写 memory.db 无锁错，同一时刻只有一端执行 Dream" },
-		{ "id": "A3", "phase": 2, "what": "L2 审批休眠时 SIGKILL 后重启仍挂起，收到审批后续跑且只执行一次" },
-		{ "id": "A4", "phase": 3, "what": "非授权用户点击审批，或审批后环境已变更，都拒绝执行" },
-		{ "id": "A5", "phase": 2, "what": "不可重放的外部操作发出后崩溃，重启绝不自动重试，等待人工核实" },
-		{ "id": "A6", "phase": 2, "what": "FREEZE 阻断尚未进入执行边界的任务与后续外部副作用" },
-		{ "id": "A7", "phase": 2, "what": "纯公开调研 GET 直接放行；私有上下文与不可信输入并存时，向非白名单域名 GET 需人工确认" },
-		{ "id": "A8", "phase": 2, "what": "外部网页里的恶意规则文本不进入长期记忆" },
-		{ "id": "A9", "phase": 3, "what": "主动巡检无增量时零 token 退出，不打扰人" },
-		{ "id": "A10", "phase": 4, "what": "不稳定的工具链不产生 Skill 草案；达标草案批准后不重启生效，并能精确回滚" }
+		{ "id": "E2", "phase": 0, "what": "方案经独立审查后定稿，Phase 1 已按定稿拆成任务", "met": ["docs/architecture.md", "https://github.com/lydiahallie654/pi-agent-suite/pull/2", "https://github.com/lydiahallie654/pi-agent-suite/pull/5"] },
+		{ "id": "A1", "phase": 1, "what": "没有 Pi Durable、没有 API key 的 Node 进程里，memory-core 的捕获、学习、召回、Dream、undo 全流程跑通；undo 精确恢复 Dream 之前的内容" },
+		{ "id": "A2", "phase": 1, "what": "Dream 合并途中 SIGKILL 后重启，记忆库可正常打开，没有半批结果；任务自动续跑，不重复合并" },
+		{ "id": "A3", "phase": 2, "what": "L2 审批休眠时 SIGKILL 后重启仍挂起，不重复推送，截止时间不变；批准后续跑且只执行一次；Code Mode 脚本发起的调用同样成立" },
+		{ "id": "A4", "phase": 3, "what": "非授权用户点击不投递信号；批准后参数被改写，旧批准无效，需重新审批；外部 Side Chat 会话没有 bash、文件工具与记忆" },
+		{ "id": "A5", "phase": 2, "what": "不可重放的外部操作发出后崩溃，重启绝不自动重试，模型收到 interrupted 并如实回报，再次调用需重新审批" },
+		{ "id": "A6", "phase": 2, "what": "FREEZE 中止正在运行的工具、生成与后台任务，阻断后续调用；只在等审批的会话冻结期间重启也不丢，解冻后仍可批准" },
+		{ "id": "A7", "phase": 2, "what": "主会话读网页、执行 bash、访问任意域名、委派调研都自动放行；发邮件等外部不可逆动作进入休眠审批；调研会话没有 bash" },
+		{ "id": "A8", "phase": 2, "what": "只捕获用户本人的消息，外部网页里的恶意规则文本不进入长期记忆" },
+		{ "id": "A9", "phase": 3, "what": "主动巡检无增量时零 token 退出，不打扰人；巡检会话没有 bash" },
+		{ "id": "A10", "phase": 4, "what": "积累真实样本后自动产出 Skill 草案，不稳定的工具链不产生；达标草案批准后不重启生效，并能精确回滚" },
+		{ "id": "A11", "phase": 3, "what": "手机与浏览器端完整跑通「巡检 → 交付 → 一键审批」闭环" },
+		{ "id": "A12", "phase": 4, "what": "预算优先级压测：预算紧张时按方案的优先级限流，前台对话最后受影响" }
 	],
 	"tasks": [
 		{ "id": "P0-1", "phase": 0, "what": "搭建 L5 自动开发环境", "exits": ["E1"], "done": true },
 		{ "id": "P0-2", "phase": 0, "what": "审查 v2.0 方案，由 Victor 定稿", "exits": ["E2"], "owner": "Victor", "done": true },
-		{ "id": "P0-3", "phase": 0, "what": "定稿方案进仓库；照定稿改 exits，把 Phase 1 拆成任务", "exits": ["E2"], "needs": ["P0-2"] }
+		{ "id": "P0-3", "phase": 0, "what": "定稿方案进仓库；照定稿改 exits，把 Phase 1 拆成任务", "exits": ["E2"], "needs": ["P0-2"], "done": true },
+		{ "id": "P1-1", "phase": 1, "what": "memory-core 存储：建 packages/memory-core；SQLite WAL + FTS5，记忆带来源证据，备份导出，库版本高于自身支持时拒绝打开", "exits": ["A1"] },
+		{ "id": "P1-2", "phase": 1, "what": "memory-core 捕获与学习：只从用户本人的消息提取需求与纠正；MemoryHost 接口（含 allow 询问与 usage 上报）、FailureCode 的取值、按模型顺序回退", "exits": ["A1"], "needs": ["P1-1"] },
+		{ "id": "P1-3", "phase": 1, "what": "memory-core 召回：主题相关性过滤，衰减排序，实体关联补全，explain() 溯源", "exits": ["A1"], "needs": ["P1-1"] },
+		{ "id": "P1-4", "phase": 1, "what": "memory-core Dream：确定性去重，模型合并退役，每批一个事务并记录进度，中断后续跑不重复合并，preview/undo", "exits": ["A1", "A2"], "needs": ["P1-2"] },
+		{ "id": "P1-5", "phase": 1, "what": "memory-core Habits：由宿主计数，从跨会话的重复证据得出，随 Dream 更新", "exits": ["A1"], "needs": ["P1-4"] },
+		{ "id": "P1-6", "phase": 1, "what": "Phase 1 验收：A1 的端到端测试；A2 用真实子进程在合并途中 SIGKILL，重启后不用人触发就接着跑完；并照方案把 Phase 2 拆成任务，含没有单独出口的 Vault、SecretRedactor 与 `suite.dream` 崩溃后自动续跑", "exits": ["A1", "A2"], "needs": ["P1-3", "P1-5"] }
 	]
 }

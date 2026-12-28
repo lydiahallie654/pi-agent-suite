@@ -28,6 +28,8 @@ CREATE TABLE memories (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	kind TEXT NOT NULL CHECK (kind IN ('preference', 'fact', 'state')),
 	content TEXT NOT NULL,
+	-- Those it was given, and what brings it back: with them, those of all that Dreams retired for it.
+	own_terms TEXT NOT NULL,
 	terms TEXT NOT NULL,
 	created_at INTEGER NOT NULL,
 	retired_at INTEGER,
@@ -178,7 +180,7 @@ export class MemoryStore {
 		if (!evidence.length) throw new Error("a memory needs evidence");
 		return this.transaction(() => {
 			const { lastInsertRowid: id } = this.db
-				.prepare("INSERT INTO memories (kind, content, terms, created_at, made_in) VALUES (?, ?, ?, ?, ?)")
+				.prepare("INSERT INTO memories (kind, content, own_terms, terms, created_at, made_in) VALUES (?1, ?2, ?3, ?3, ?4, ?5)")
 				.run(kind, content, JSON.stringify(terms), now, dream ?? null);
 			for (const item of evidence) this.addEvidence(Number(id), item);
 			this.index(Number(id), content, terms);
@@ -187,7 +189,20 @@ export class MemoryStore {
 	}
 
 	private index(id: number, content: string, terms: readonly string[]): void {
-		this.db.prepare("INSERT INTO memory_words (rowid, words) VALUES (?, ?)").run(id, words([content, ...terms].join("\n")).join(" "));
+		this.db.prepare("INSERT OR REPLACE INTO memory_words (rowid, words) VALUES (?, ?)").run(id, words([content, ...terms].join("\n")).join(" "));
+	}
+
+	/** Lets a memory be recalled by all that recalled what Dreams have retired for it, however long the chain. */
+	private inherit(id: number): void {
+		const line = this.db
+			.prepare(
+				`WITH RECURSIVE line (id) AS (SELECT ?1 UNION SELECT memories.id FROM memories JOIN line ON replaced_by = line.id WHERE retired_in IS NOT NULL)
+				SELECT content, own_terms FROM memories WHERE id IN line ORDER BY id = ?1 DESC, id`,
+			)
+			.all(id);
+		const terms = [...new Set(line.flatMap((row) => JSON.parse(row.own_terms as string) as string[]))];
+		this.db.prepare("UPDATE memories SET terms = ? WHERE id = ?").run(JSON.stringify(terms), id);
+		this.index(id, line[0]!.content as string, terms);
 	}
 
 	/** The user said it again. A message counts once for a memory. */
@@ -203,6 +218,7 @@ export class MemoryStore {
 				.run(now, replacedBy ?? null, dream ?? null, id);
 			if (!changes) throw new Error(`memory ${id} is not in use`);
 			this.db.prepare("DELETE FROM memory_words WHERE rowid = ?").run(id);
+			if (dream && replacedBy) this.inherit(replacedBy);
 		});
 	}
 
@@ -342,14 +358,13 @@ export class MemoryStore {
 					) SELECT * FROM memories WHERE id IN undone OR made_in = ?1 AND retired_at IS NULL`,
 				)
 				.all(dream);
-			const restored = undone.filter((row) => row.made_in !== dream).map(toMemory);
-			for (const { id, content, terms } of restored) {
-				this.db.prepare("UPDATE memories SET retired_at = NULL, replaced_by = NULL, retired_in = NULL WHERE id = ?").run(id);
-				this.index(id, content, terms);
-			}
+			const restored = undone.filter((row) => row.made_in !== dream).map((row) => row.id as number);
+			for (const id of restored) this.db.prepare("UPDATE memories SET retired_at = NULL, replaced_by = NULL, retired_in = NULL WHERE id = ?").run(id);
+			this.forgetMade(undone.filter((row) => row.made_in === dream).map((row) => row.id as number), restored);
 			// What this took back is not to be done again.
-			this.tidied(undone.flatMap((row) => [row.id as number, row.replaced_by as number]));
-			this.forgetMade(undone.filter((row) => row.made_in === dream).map((row) => row.id as number), restored.map(({ id }) => id));
+			const back = undone.flatMap((row) => [row.id as number, row.replaced_by as number]).filter((id) => this.inUse(id));
+			this.tidied(back);
+			for (const id of back) this.inherit(id);
 			const { kept } = this.db.prepare("SELECT count(*) AS kept FROM memories WHERE retired_in = ?1 AND made_in IS NOT ?1").get(dream)!;
 			return { restored: restored.length, kept: Number(kept) };
 		});

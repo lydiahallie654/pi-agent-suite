@@ -44,7 +44,10 @@ export type GovernanceOptions = {
 };
 
 export type Governance = {
-	/** Install it last: a later `beforeTool` hook could change arguments that a person has approved. */
+	/**
+	 * Install it last: a later `beforeTool` hook could change arguments that a person has approved. It only guards the
+	 * conversations that select it, so select it wherever there is an external tool.
+	 */
 	readonly extension: Extension;
 	/** The calls that wait for a person. */
 	pending(harness: Harness, context: Context): Promise<ApprovalRequest[]>;
@@ -72,8 +75,12 @@ export function createGovernance({ notify }: GovernanceOptions): Governance {
 					const question = await api.memo<Question>(questionMemo(key), asked, context);
 					const notified = `approval.notified.${key}`;
 					if ((await api.memo<boolean>(notified, context)) === undefined) {
-						// A throw in a hook would refuse the call.
-						const sent = await notify({ taskId: api.taskId, key, conversationId: api.conversationId, ...question }).catch(() => false);
+						let sent = false;
+						try {
+							sent = await notify({ taskId: api.taskId, key, conversationId: api.conversationId, ...question });
+						} catch {
+							// The call waits all the same. Thrown out of the hook, this would refuse it.
+						}
 						if (sent) await api.memo(notified, true, context);
 					}
 					return { sleep: { signals: [Approval.key(key)], until: question.until } };
@@ -95,7 +102,7 @@ type Question = Pick<ApprovalRequest, "tool" | "level" | "preview" | "until">;
 const questionMemo = (key: string) => `approval.question.${key}`;
 
 function requestOf({ record }: TaskInspection): ApprovalRequest | undefined {
-	if (record.state.status !== "sleeping" || record.abortRequested) return undefined;
+	if (record.state.status !== "sleeping") return undefined;
 	const { signals, until } = record.state;
 	const key = signals?.find(({ signal }) => signal === Approval.name)?.key;
 	if (key === undefined) return undefined;

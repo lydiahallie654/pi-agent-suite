@@ -46,8 +46,9 @@ export async function open(home: string, model: FauxResponseStep[], extensions: 
 }
 
 /** Sends a message out: here, a line in a file. */
-export const sendTool = (home: string, then: () => Promise<void> = async () => {}) =>
+export const sendTool = (home: string, then: () => Promise<void> = async () => {}, callers: ("model" | "tools")[] = ["model", "tools"]) =>
 	externalTool({
+		callers,
 		name: "send",
 		description: "Send a message",
 		level: "L2",

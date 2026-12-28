@@ -29,12 +29,15 @@ test("a tool without a level runs at once", async (t) => {
 test("an external tool waits, and the answer decides", async (t) => {
 	const home = temporary(t);
 	const seen: string[] = [];
-	const opened = await open(home, [calls("send", { to: "bob" }), answers((text) => seen.push(text)), calls("send", { to: "ann" }), answers((text) => seen.push(text))], [sending(home)]);
+	const told: unknown[] = [];
+	const model = [calls("send", { to: "bob" }), answers((text) => seen.push(text)), calls("send", { to: "ann" }), answers((text) => seen.push(text))];
+	const opened = await open(home, model, [sending(home)], { notify: async (request) => (told.push(request), true) });
 	const { harness, governance } = opened;
 
 	const first = await opened.go("1");
 	const bob = await waiting(opened);
-	assert.deepEqual([bob.tool, bob.level, bob.preview], ["send", "L2", "Send a message to bob"]);
+	assert.deepEqual([bob.tool, bob.level, bob.preview, bob.conversationId], ["send", "L2", "Send a message to bob", opened.root.id]);
+	assert.deepEqual(told, [bob]);
 	assert.deepEqual(lines(home, "sent"), []);
 	assert.equal(await governance.decide(harness, { ...bob, allow: true }, context), "delivered");
 	await first.wait(context);
@@ -51,6 +54,20 @@ test("an external tool waits, and the answer decides", async (t) => {
 	assert.match(seen[1]!, /APPROVAL_DENIED/);
 	await harness.close(context);
 });
+
+for (const [callers, ask] of [
+	["model", calls("send", { to: "bob" })],
+	["tools", calls("codemode", { code: `await tools.send({ to: "bob" });` })],
+] as const) {
+	test(`an external tool that only the ${callers} can call waits too`, async (t) => {
+		const home = temporary(t);
+		const opened = await open(home, [ask], [defineExtension({ name: "sending", tools: [sendTool(home, undefined, [callers])] })]);
+		await opened.go();
+		assert.equal((await waiting(opened)).tool, "send");
+		assert.deepEqual(lines(home, "sent"), []);
+		await opened.harness.close(context);
+	});
+}
 
 test("an approval that nobody gives in time refuses the call, also when the time passed while the process was down", async (t) => {
 	const home = temporary(t);
@@ -71,17 +88,18 @@ test("an approval that nobody gives in time refuses the call, also when the time
 test("a call waits also when telling the user fails, and the next wake tells again", async (t) => {
 	const home = temporary(t);
 	const told: string[] = [];
-	const notify = async ({ preview }: { preview: string }) => {
+	// Throws at once, rejects, says it failed, and only then succeeds.
+	const notify = ({ preview }: { preview: string }): Promise<boolean> => {
 		told.push(preview);
-		if (told.length === 1) throw new Error("the channel is down");
-		return told.length > 2;
+		if (told.length === 1) throw new Error("no such chat");
+		return told.length === 2 ? Promise.reject(new Error("the channel is down")) : Promise.resolve(told.length > 3);
 	};
 	const opened = await open(home, [calls("send", { to: "bob" }), answers()], [sending(home)], { notify });
 	const submission = await opened.go();
 	await waiting(opened);
 	await opened.harness.close(context);
 
-	for (const total of [2, 3, 3]) {
+	for (const total of [2, 3, 4, 4]) {
 		const again = await open(home, [answers()], [sending(home)], { notify });
 		await waiting(again);
 		assert.equal(told.length, total);
@@ -92,7 +110,7 @@ test("a call waits also when telling the user fails, and the next wake tells aga
 	await last.governance.decide(last.harness, { ...(await waiting(last)), allow: true }, context);
 	await (await last.harness.submission(submission.id, context))!.wait(context);
 	assert.deepEqual(lines(home, "sent"), ["bob"]);
-	assert.equal(told.length, 3);
+	assert.equal(told.length, 4);
 	await last.harness.close(context);
 });
 
@@ -107,6 +125,7 @@ test("an approval does not hold for other arguments", async (t) => {
 	await opened.governance.decide(opened.harness, { ...bob, allow: true }, context);
 	const eve = await eventually(async () => (await opened.governance.pending(opened.harness, context)).find(({ key }) => key !== bob.key));
 	assert.equal(eve.preview, "Send a message to eve");
+	assert.deepEqual(lines(home, "notified"), [bob.key, eve.key]);
 	assert.deepEqual(lines(home, "sent"), []);
 	await opened.governance.decide(opened.harness, { ...eve, allow: false }, context);
 	await submission.wait(context);

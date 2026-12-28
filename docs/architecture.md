@@ -34,7 +34,7 @@
   |   ext-memory     : 记忆注入 / 捕获 / Dream 任务   ---> memory-core（本仓库自带，纯 TS）      |
   |   ext-governance : L0-L3 / Vault / 急停                                                      |
   |   ext-autonomy   : Goal 文档 / 主动巡检 / 预算                                               |
-  |   ext-channels   : Telegram/飞书 + 信号审批                                                  |
+  |   ext-channels   : 飞书 + 信号审批                                                           |
   |   ext-foundry    : 证据蒸馏 + Registry 热加载                                                |
   |   [内置单进程托管：极简 5 视图 PWA Web 控制台]                                               |
   +----------------------------------------------+-----------------------------------------------+
@@ -131,7 +131,7 @@ hook(ToolTask, {
     if (!sig) {
       const until = await api.memo(`approval.until.${key}`, api.now() + APPROVAL_TTL_MS, ctx);
       if ((await api.memo<boolean>(`approval.notified.${key}`, ctx)) === undefined) {
-        // 推送预览卡片至 Web UI / Telegram / 飞书（携带 taskId + key）。
+        // 推送预览卡片至 Web UI / 飞书（携带 taskId + key）。
         // 推送失败返回 false 而不抛错（hook 抛错会直接拒绝调用）：照常休眠，Web 收件箱仍可审批，下次唤醒再推
         const sent = await notifyApprovalPending(call, decision, api.taskId, key);
         if (sent) await api.memo(`approval.notified.${key}`, true, ctx);
@@ -181,8 +181,8 @@ hook(ToolTask, {
 * **预算与熔断**：复用 Pi Durable `pi.usage` 叠加全套件日预算，按 `前台对话 > 异常诊断 > 记忆捕获 > Dream > 主动巡检/蒸馏` 优先级限流；`AUTH_DENIED`/`RATE_LIMIT` 立即停止重试，普通脚本报错连续 3 次熔断告警。
 
 ### 4.4 `ext-channels`（离桌审批与对外最小披露）
-* **首个外部通道**：优先接入 1 个最常用私聊通道（Telegram 或飞书），将用户消息转成带 `requestId` 的 `conversation.submit()`。
-* **离桌一键审批**：收到待批事件后推送带人话预览的交互卡片，回调数据只含 `taskId`、`key` 与批准/拒绝；回调强制校验 **平台签名 + `platformUserId` 授权白名单**，通过后直接发射 `ApprovalSignal` 毫秒级唤醒休眠任务。
+* **首个外部通道**：飞书（Victor 选定），用企业自建应用的长连接，不需要公网地址；将用户消息转成带 `requestId` 的 `conversation.submit()`，`requestId` 取飞书的 `message_id`，因为飞书可能重复推送。
+* **离桌一键审批**：收到待批事件后推送带人话预览的交互卡片，回调数据只含 `taskId`、`key` 与批准/拒绝；回调强制校验 **点击人的 `open_id` 授权白名单**（长连接在建连时鉴权，没有逐条签名），通过后直接发射 `ApprovalSignal` 毫秒级唤醒休眠任务。
 * **外部 Side Chats 最小披露（Discretion）**：面向群聊或第三方联系人创建隔离 Side Conversation，加载独立 `discretion-policies.yaml`，严禁泄露无关日程或私人记忆；外部来信不算用户本人的消息，不进入记忆。
 
 ### 4.5 `ext-foundry`（证据驱动技能进化 + 热挂载）

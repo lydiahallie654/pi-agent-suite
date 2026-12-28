@@ -1,6 +1,7 @@
 {
 	"about": "唯一的任务账本。规则见 CLAUDE.md，格式由 scripts/loop.mjs check 检查。",
 	"repo": "lydiahallie654/pi-agent-suite",
+	"externalReviewer": "lydiahallie654",
 	"phase": 0,
 	"exits": [
 		{ "id": "E1", "phase": 0, "what": "开发环境可用：CI、账本、合并门能跑，Pi Durable 的真实进程能在无 API key 下测试", "met": ["scripts/loop.test.mjs", "test/durable-resume.test.ts"] },

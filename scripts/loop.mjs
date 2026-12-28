@@ -12,6 +12,7 @@ const root = new URL("..", import.meta.url);
 
 export function checkPlan(plan, exists) {
 	const errors = [];
+	if (!plan.externalReviewer) errors.push("externalReviewer is missing; every PR needs that seat");
 	const tasks = new Map(plan.tasks.map((task) => [task.id, task]));
 	const exits = new Map(plan.exits.map((exit) => [exit.id, exit]));
 	if (tasks.size !== plan.tasks.length) errors.push("duplicate task id");
@@ -80,17 +81,26 @@ export function nextTasks(plan, openTitles) {
 	};
 }
 
-/** The newest verdict for exactly this head. The repository is public, so only its members' lines count. */
-export function verdict(comments, sha) {
+/** Our own review: the newest verdict line for exactly this head. The repository is public, so only its members' lines count. */
+export function verdict(comments, sha, externalReviewer) {
 	let result;
 	for (const comment of comments) {
+		if (comment.user.login === externalReviewer) continue; // that seat is separate and cannot stand in for this one
 		if (!["OWNER", "MEMBER", "COLLABORATOR"].includes(comment.author_association)) continue;
 		for (const match of comment.body.matchAll(/^`?REVIEW (pass|fail) ([0-9a-f]{40})`?\s*$/gm)) if (match[2] === sha) result = match[1];
 	}
 	return result;
 }
 
-export function gate({ pr, checks, behind, comments }) {
+/** The external seat: that account's newest GitHub approval or change request on exactly this head. */
+export function externalVerdict(reviews, sha, externalReviewer) {
+	return reviews.findLast(
+		(review) =>
+			review.user?.login === externalReviewer && review.commit_id === sha && ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(review.state),
+	)?.state;
+}
+
+export function gate({ pr, checks, behind, comments, reviews, externalReviewer }) {
 	const reasons = [];
 	if (pr.state !== "open") reasons.push(`PR is ${pr.state}`);
 	if (pr.draft) reasons.push("PR is a draft");
@@ -100,8 +110,10 @@ export function gate({ pr, checks, behind, comments }) {
 	const latest = new Map([...checks].sort((a, b) => a.id - b.id).map((check) => [check.name, check]));
 	for (const check of latest.values())
 		if (!["success", "skipped", "neutral"].includes(check.conclusion)) reasons.push(`CI ${check.name}: ${check.conclusion ?? check.status}`);
-	const review = verdict(comments, pr.head.sha);
+	const review = verdict(comments, pr.head.sha, externalReviewer);
 	if (review !== "pass") reasons.push(review ? "review failed" : `no review verdict for ${pr.head.sha}`);
+	const external = externalVerdict(reviews, pr.head.sha, externalReviewer);
+	if (external !== "APPROVED") reasons.push(`${externalReviewer}: ${external ?? "no review"} on ${pr.head.sha}`);
 	return reasons;
 }
 
@@ -149,6 +161,8 @@ function main([command, ...args]) {
 			checks: api(`repos/${repo}/commits/${pr.head.sha}/check-runs?per_page=100`).check_runs,
 			behind: api(`repos/${repo}/compare/${pr.base.ref}...${pr.head.sha}`).behind_by,
 			comments: pages(`repos/${repo}/issues/${args[0]}/comments`),
+			reviews: pages(`repos/${repo}/pulls/${args[0]}/reviews`),
+			externalReviewer: plan.externalReviewer,
 		});
 		for (const reason of reasons) console.log(reason);
 		console.log(reasons.length ? "RESULT fail" : "RESULT ok");

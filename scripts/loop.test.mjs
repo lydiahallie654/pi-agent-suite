@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { checkPlan, checkTitle, gate, nextTasks, verdict } from "./loop.mjs";
 
 const plan = (change = {}) => ({
+	externalReviewer: "outside",
 	phase: 1,
 	exits: [
 		{ id: "A1", phase: 1, what: "" },
@@ -29,6 +30,10 @@ test("check catches promises nobody keeps", () => {
 	assert.match(errors({ exits: [{ id: "A1", phase: 1, met: ["gone.test.ts"] }] }), /evidence gone.test.ts does not exist/);
 	assert.match(errors({ exits: [{ id: "A1", phase: 1, met: [] }] }), /met without evidence/);
 	assert.equal(errors({ exits: [{ id: "A1", phase: 1, met: ["real.test.ts"] }] }), "");
+});
+
+test("check keeps the external review seat", () => {
+	assert.match(errors({ externalReviewer: undefined }), /externalReviewer is missing/);
 });
 
 test("check catches broken references", () => {
@@ -66,12 +71,15 @@ test("a title that changes behaviour claims a known task", () => {
 
 test("gate passes only a reviewed, green, current head", () => {
 	const sha = "a".repeat(40);
-	const say = (body, author_association = "OWNER") => ({ body, author_association });
+	const say = (body, author_association = "OWNER", login = "us") => ({ body, author_association, user: { login } });
+	const reviewed = (state, commit_id = sha, login = "outside") => ({ state, commit_id, user: { login } });
 	const ok = {
 		pr: { state: "open", draft: false, base: { ref: "main" }, head: { sha } },
 		checks: [{ name: "check", conclusion: "success" }],
 		behind: 0,
 		comments: [say(`fine\nREVIEW pass ${sha}`)],
+		reviews: [reviewed("APPROVED")],
+		externalReviewer: "outside",
 	};
 	assert.deepEqual(gate(ok), []);
 	assert.match(gate({ ...ok, checks: [] })[0], /no CI/);
@@ -83,5 +91,12 @@ test("gate passes only a reviewed, green, current head", () => {
 	assert.match(gate({ ...ok, pr: { ...ok.pr, draft: true } })[0], /draft/);
 	assert.match(gate({ ...ok, comments: [say(`REVIEW pass ${"b".repeat(40)}`)] })[0], /no review verdict/);
 	assert.match(gate({ ...ok, comments: [say(`REVIEW pass ${sha}`, "NONE")] })[0], /no review verdict/);
+	assert.match(gate({ ...ok, comments: [say(`REVIEW pass ${sha}`, "OWNER", "outside")] })[0], /no review verdict/);
+	assert.match(gate({ ...ok, reviews: [] })[0], /outside: no review/);
+	assert.match(gate({ ...ok, reviews: [reviewed("APPROVED", "b".repeat(40))] })[0], /outside: no review/);
+	assert.match(gate({ ...ok, reviews: [reviewed("APPROVED", sha, "someone")] })[0], /outside: no review/);
+	assert.match(gate({ ...ok, reviews: [reviewed("COMMENTED")] })[0], /outside: no review/);
+	assert.match(gate({ ...ok, reviews: [reviewed("APPROVED"), reviewed("CHANGES_REQUESTED")] })[0], /CHANGES_REQUESTED/);
+	assert.deepEqual(gate({ ...ok, reviews: [reviewed("CHANGES_REQUESTED"), reviewed("APPROVED"), reviewed("COMMENTED")] }), []);
 	assert.equal(verdict([say(`REVIEW pass ${sha}`), say(`REVIEW fail ${sha}`)], sha), "fail");
 });

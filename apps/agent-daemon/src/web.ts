@@ -6,13 +6,19 @@ import TurndownService from "turndown";
 
 export const WEB_TOOLS = "web-tools";
 
-const markdown = new TurndownService({ headingStyle: "atx", codeBlockStyle: "fenced" }).remove(["script", "style", "noscript"]);
+const markdown = new TurndownService({ headingStyle: "atx", codeBlockStyle: "fenced" })
+	.remove(["script", "style", "noscript"])
+	// 内联图片的 base64 会把正文挤到很后面
+	.addRule("inline image", { filter: (node) => node.nodeName === "IMG" && /^data:/i.test(node.getAttribute("src") ?? ""), replacement: () => "" });
 
 /** 一次请求连同读完正文最多一分钟，免得不会结束的响应一直占着工具 */
 const deadline = (context: Context) => AbortSignal.any([AbortSignal.timeout(60_000), ...(context.abortSignal ? [context.abortSignal] : [])]);
 
 /** 一次返回多少字符。pi-durable 按整行截断，压缩成一行的长页面会一个字都不剩，所以自己分段，并把它的上限放宽到碰不到 */
 const PAGE = 30_000;
+
+/** 最多读多少字节（解压后）。整个读进内存的话，一个大文件就能撑爆常驻进程，重启后又会重跑这次调用 */
+const MAX_BYTES = 5_000_000;
 
 const webFetch = defineTool({
 	name: "web_fetch",
@@ -22,24 +28,41 @@ const webFetch = defineTool({
 	outputLimits: { maxBytes: PAGE * 4, maxLines: PAGE * 2 },
 	execute: async ({ url, offset = 0 }, _api, context) => {
 		const response = await fetch(url, { signal: deadline(context) });
-		const type = response.headers.get("content-type") ?? "text/html";
+		const type = response.headers.get("content-type") || "text/html";
 		if (!/^text\/|[/+](json|xml|javascript)\b/i.test(type)) {
 			await response.body?.cancel();
 			throw new Error(`${response.url} is ${type}, not text`);
 		}
-		const text = decode(await response.arrayBuffer(), type);
+		const { bytes, cut } = await read(response);
+		const text = decode(bytes, type);
 		const body = /html/i.test(type) ? markdown.turndown(text) : text;
 		const end = offset + PAGE;
-		const more = body.length > end ? `\n\n[${body.length - end} more characters; read on with offset ${end}]` : "";
+		const more = (body.length > end ? `\n\n[${body.length - end} more characters; read on with offset ${end}]` : "") + (cut ? `\n\n[Only the first ${MAX_BYTES} bytes were read]` : "");
 		return { output: [{ type: "text", text: `${response.status} ${response.url}\n\n${body.slice(offset, end)}${more}` }], isError: !response.ok };
 	},
 });
 
-/** 不少中文网站仍用 GBK，编码只写在响应头或页面开头的 meta 里 */
-function decode(bytes: ArrayBuffer, type: string) {
+async function read(response: Response) {
+	const chunks: Uint8Array[] = [];
+	let size = 0;
+	for await (const chunk of response.body ?? []) {
+		chunks.push(chunk);
+		size += chunk.length;
+		if (size > MAX_BYTES) break; // 跳出循环就会断开连接
+	}
+	return { bytes: Buffer.concat(chunks, Math.min(size, MAX_BYTES)), cut: size > MAX_BYTES };
+}
+
+/** 不少中文网站仍用 GBK，编码只写在响应头或页面开头的 meta 里；写错的按 UTF-8 读 */
+function decode(bytes: Buffer, type: string) {
 	const charset = /charset=["']?([\w-]+)/i;
-	const head = /html/i.test(type) ? new TextDecoder("latin1").decode(bytes.slice(0, 1024)) : "";
-	return new TextDecoder((charset.exec(type) ?? charset.exec(head))?.[1] ?? "utf-8").decode(bytes);
+	const head = /html/i.test(type) ? bytes.toString("latin1", 0, 1024) : "";
+	const label = (charset.exec(type) ?? charset.exec(head))?.[1] ?? "utf-8";
+	try {
+		return new TextDecoder(label).decode(bytes);
+	} catch {
+		return new TextDecoder().decode(bytes);
+	}
 }
 
 /** Tavily：返回的摘要直接给模型用，免费额度不需要信用卡 */

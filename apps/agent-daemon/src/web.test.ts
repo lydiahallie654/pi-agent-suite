@@ -9,7 +9,7 @@ import { createWebTools } from "./web.ts";
 
 async function serve(t: TestContext, listener: RequestListener) {
 	const server = createServer(listener).listen(0, "127.0.0.1");
-	t.after(() => server.close());
+	t.after(() => (server.close(), server.closeAllConnections())); // 测试失败时也不留着不结束的响应
 	await once(server, "listening");
 	return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }
@@ -26,7 +26,7 @@ test("web_fetch returns a page as Markdown, with its links and without its scrip
 	const origin = await serve(t, (request, response) => {
 		if (request.url === "/old") return void response.writeHead(302, { location: "/new" }).end();
 		response.setHeader("content-type", "text/html; charset=utf-8");
-		response.end(`<title>t</title><script>evil()</script><h1>标题</h1><p>See <a href="https://example.com/a">this</a>.</p>`);
+		response.end(`<title>t</title><script>evil()</script><h1>标题</h1><p><img src="data:image/png;base64,AAAA">See <a href="https://example.com/a">this</a>.</p>`);
 	});
 	const { text } = await call(createWebTools(), "web_fetch", { url: `${origin}/old` });
 	assert.match(text, new RegExp(`^200 ${origin}/new\n`));
@@ -43,6 +43,21 @@ test("web_fetch decodes a GBK page that only says so in its meta tag, and leaves
 	assert.match((await call(createWebTools(), "web_fetch", { url: `${origin}/txt` })).text, /\na <b> \*c\*$/);
 });
 
+test("web_fetch still reads a page whose headers are wrong", async (t) => {
+	const origin = await serve(t, (request, response) => void response.setHeader("content-type", request.url === "/charset" ? "text/plain; charset=none" : "").end("中文"));
+	assert.match((await call(createWebTools(), "web_fetch", { url: `${origin}/charset` })).text, /中文$/);
+	assert.match((await call(createWebTools(), "web_fetch", { url: `${origin}/empty` })).text, /中文$/);
+});
+
+test("web_fetch stops reading a response that is too large, and says so", { timeout: 10_000 }, async (t) => {
+	const origin = await serve(t, async (_request, response) => {
+		response.setHeader("content-type", "text/plain");
+		while (!response.closed) if (!response.write("x".repeat(100_000))) await Promise.race([once(response, "drain"), once(response, "close")]);
+	});
+	const { text } = await call(createWebTools(), "web_fetch", { url: origin, offset: 4_999_990 });
+	assert.match(text, /\n\nx{10}\n\n\[Only the first 5000000 bytes were read\]$/);
+});
+
 test("web_fetch reports an HTTP error with its body, and refuses what is not text", async (t) => {
 	const origin = await serve(t, (request, response) => {
 		if (request.url === "/image") return void response.setHeader("content-type", "image/png").end("x");
@@ -54,15 +69,17 @@ test("web_fetch reports an HTTP error with its body, and refuses what is not tex
 	await assert.rejects(call(createWebTools(), "web_fetch", { url: `${origin}/image` }), /image\/png, not text/);
 });
 
-test("stopping a web_fetch ends a response that never finishes", { timeout: 10_000 }, async (t) => {
-	const controller = new AbortController();
-	const origin = await serve(t, (_request, response) => {
-		response.setHeader("content-type", "text/plain");
-		response.write("still going");
-		controller.abort();
+for (const [name, args] of [["web_fetch", {}], ["web_search", { query: "pi" }]] as const)
+	test(`stopping a ${name} ends a response that never finishes`, { timeout: 10_000 }, async (t) => {
+		const controller = new AbortController();
+		const origin = await serve(t, (_request, response) => {
+			response.setHeader("content-type", "text/plain");
+			response.write("still going");
+			controller.abort();
+		});
+		const stopped = call(createWebTools("tvly-test", origin), name, { url: origin, ...args }, withAbortSignal(controller.signal, BACKGROUND_CONTEXT));
+		await assert.rejects(stopped, { name: "AbortError" });
 	});
-	await assert.rejects(call(createWebTools(), "web_fetch", { url: origin }, withAbortSignal(controller.signal, BACKGROUND_CONTEXT)), { name: "AbortError" });
-});
 
 test("web_search asks Tavily with the key and lists what it found; without a key there is no such tool", async (t) => {
 	const seen: unknown[] = [];

@@ -99,28 +99,40 @@ test("a restart keeps the conversation and follows a changed model", async (t) =
 });
 
 /** 一个进程停在途中被 SIGKILL，下一个进程只启动、不提交输入；返回它跑完后的主会话 */
-async function killAndResume(t: TestContext, scenario: "tool" | "research") {
+async function killAndResume(t: TestContext, scenario: "bash" | "web_fetch" | "research", url = "", hanging?: Promise<unknown>) {
 	const home = suiteHome(t, fauxYaml);
 	const start = (mode: string) => {
-		const child = fork(new URL("daemon.child.ts", import.meta.url), [scenario, mode, home]);
+		const child = fork(new URL("daemon.child.ts", import.meta.url), [scenario, mode, home, url]);
 		t.after(() => child.kill("SIGKILL"));
 		return child;
 	};
 	const first = start("hang");
-	assert.equal((await once(first, "message"))[0], "hanging");
+	await (hanging ?? once(first, "message"));
 	first.kill("SIGKILL");
 	await once(first, "exit");
 	return (await once(start("resume"), "message"))[0] as { kind: string; json: string }[];
 }
 
 test("after SIGKILL in the middle of a tool call, a restart finishes the run and tells the model about the interruption", { timeout: 60_000 }, async (t) => {
-	const [, result, answer] = (await killAndResume(t, "tool")).slice(-3);
+	const [, result, answer] = (await killAndResume(t, "bash")).slice(-3);
 	assert.match(result.json, /"interrupted"/); // bash 不可重放，不能悄悄重跑
 	assert.match(answer.json, /"answered"/);
 });
 
+test("after SIGKILL in the middle of reading a page, a restart reads it again", { timeout: 60_000 }, async (t) => {
+	let reached!: () => void;
+	const hanging = new Promise<void>((resolve) => (reached = resolve));
+	let requests = 0;
+	const server = createServer((_request, response) => void (requests++ ? response.setHeader("content-type", "text/plain").end("read after the restart") : reached())).listen(0, "127.0.0.1");
+	t.after(() => server.close());
+	await once(server, "listening");
+	const entries = await killAndResume(t, "web_fetch", `http://127.0.0.1:${(server.address() as AddressInfo).port}/`, hanging);
+	assert.match(entries.at(-2)!.json, /read after the restart/);
+});
+
 test("after SIGKILL in the middle of a research whose tool call had not settled, a restart finishes that research and reports once", { timeout: 60_000 }, async (t) => {
 	const entries = await killAndResume(t, "research");
+	assert.match(entries.find((entry) => entry.kind === "pi.tool-result")!.json, /Research started/); // 不能说成中断，否则模型会再委派一次
 	assert.match(entries.at(-2)!.json, /found after the restart/);
 	assert.equal(entries.filter((entry) => entry.kind === "suite.research").length, 1);
 });

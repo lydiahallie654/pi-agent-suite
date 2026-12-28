@@ -35,6 +35,11 @@ const LIVED: Record<string, [content: string, ...terms: string[]]> = {
 	chinese: ["回答用中文，术语保留英文", "语言", "language", "中文", "Chinese"],
 	cat: ["家里的猫叫豆豆，对鸡肉过敏", "猫", "cat", "宠物", "pet", "豆豆"],
 	dog: ["狗叫多多，三岁的柯基", "狗", "dog", "多多"],
+	coco: ["鹦鹉叫可可，怕冷", "鹦鹉", "可可"],
+	fish: ["金鱼叫点点", "金鱼", "点点"],
+	pm: ["我们的 PM 是小李", "PM", "产品经理", "product manager"],
+	ca: ["内网 CA 的根证书在保险柜", "CA", "根证书", "root certificate"],
+	stripe: ["计费走 Stripe API", "计费", "billing", "Stripe"],
 	pill: ["每天早上八点要吃降压药", "药", "medicine", "降压药"],
 	news: ["每天早上 8 点推送科技新闻摘要", "新闻", "news", "摘要"],
 	birthday: ["我的生日是 5 月 3 日", "生日", "birthday"],
@@ -74,6 +79,10 @@ test("a request recalls what it names, in either language", (t) => {
 		"带多多去洗澡": "dog",
 		"药吃完了，提醒我去买": "pill",
 		"天天几点放学": "son",
+		"可可该打疫苗了": "coco",
+		"点点几岁了": "fish",
+		"ask the PM about this": "pm",
+		"CA 什么时候过期": "ca",
 		"出行怎么安排": "travel",
 		"数据库的端口是多少": "hermes port postgres",
 		"what's the port of the database": "hermes port postgres",
@@ -96,22 +105,19 @@ test("a request that names nothing on record recalls nothing, whatever everyday 
 	const requests = `继续|好的，谢谢|?|不要这样写|先不要动|不要紧|我的天|这是我的问题吗|都要|每次都这样|用不用重启|没了|什么时候|该走了|换个说法|再短一点|那就算了|你能做什么
 		今天天气怎么样|帮我看看这个有什么问题|把这首诗翻译成法语|12 月 28 日提醒我开会|6月1日有空吗|60 岁能买什么保险|下午三点半叫我|明天天气如何|上周报销到账了吗|今晚吃什么|1+1 等于几|二楼的灯坏了，这个问题怎么反映
 		run it|running it again|is it still running?|it keeps failing|makes sense|it works now|who called?|before that, run it|write a new script to rename files|create a new project for the landing page
-		what time is it in Tokyo|Write a haiku about autumn leaves|I'll do it later|we've always done 5 of those|that's not what I meant|make it shorter|looks good, thanks!|set up a home assistant|remind me to call mom at 5 pm|take care of it`;
+		what time is it in Tokyo|Write a haiku about autumn leaves|I'll do it later|we've always done 5 of those|that's not what I meant|make it shorter|looks good, thanks!|set up a home assistant|remind me to call mom at 5 pm|take care of it|I can't, he won't|写个 API 测`;
 	for (const request of requests.split(/\||\n\t*/u)) assert.equal(names(request), "", request);
 	assert.equal(names(`${"x ".repeat(5_000)}NAS${" x".repeat(5_000)}`), "", "the middle of a long paste");
 	assert.deepEqual(empty(t).ask("路由器"), []);
 });
 
-test("a term is named by its other English forms, and a name written in a memory needs no term", (t) => {
+test("a term is named by its other English forms", (t) => {
 	for (const forms of ["invoice invoices invoicing", "deploy deploys deployed", "company companies", "cookie cookies", "address addresses", "shop shopping", "meeting meetings", "note notes", "case cases", "box boxes", "PR PRs"])
 		for (const term of forms.split(" ")) {
 			const { add, ask } = empty(t);
 			add("on record", [term]);
 			for (const form of forms.split(" ")) assert.equal(ask(`about the ${form}`).length, 1, `${term} by ${form}`);
 		}
-	const { add, ask } = empty(t);
-	add("VPN at home is WireGuard");
-	assert.deepEqual(ask("restart wireguard"), ["VPN at home is WireGuard"]);
 });
 
 test("a topic much is remembered about is still recalled, whatever else the request says", (t) => {
@@ -151,8 +157,9 @@ test("a name leads to the memory that completes the answer, and only to that one
 test("of several that share the name the one that says most of the request completes it", (t) => {
 	const { add, ask } = empty(t);
 	add("Hermes keeps its data in PostgreSQL", ["Hermes"]);
-	add("PostgreSQL uses port 5434 for replication");
 	add("The PostgreSQL port is not open to the internet");
+	add("PostgreSQL uses port 5434 for replication");
+	add("The PostgreSQL port was changed last week");
 	assert.deepEqual(ask("which port does Hermes use for replication"), ["Hermes keeps its data in PostgreSQL", "PostgreSQL uses port 5434 for replication"]);
 });
 

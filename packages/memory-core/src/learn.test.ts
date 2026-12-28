@@ -78,8 +78,9 @@ test("the same thing said in another session is one memory with both as evidence
 	const [first] = say(store, "s1", "commit messages in English please");
 	await learn(store, host(() => [{ message: first, quote: "commit messages in English", kind: "preference", content: "Commit messages are in English" }]), never);
 	const [second] = say(store, "s2", "commit messages: English, as always");
-	const result = await learn(store, host((input) => [{ message: second, quote: "commit messages: English", same: input.records[0]!.id }]), never);
-	assert.equal(result.confirmed, 1);
+	const again = (input: Input, quote: string) => ({ message: second, quote, same: input.records[0]!.id });
+	const result = await learn(store, host((input) => [again(input, "commit messages: English"), again(input, "as always")]), never);
+	assert.equal(result.confirmed, 2);
 	assert.deepEqual(active(store), ["Commit messages are in English"]);
 	assert.deepEqual(store.evidence(1).map((row) => row.session), ["s1", "s2"]);
 });

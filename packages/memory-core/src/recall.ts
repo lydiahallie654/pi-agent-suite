@@ -1,5 +1,5 @@
 import type { Evidence, Memory, MemoryKind, MemoryStore, Message } from "./store.ts";
-import { ends, sayer, subjects } from "./words.ts";
+import { ends, everyday, sayer, subjects } from "./words.ts";
 
 const QUESTION_CHARACTERS = 4_000;
 /** A name leads from one memory to another while no more memories than this say it, or this share of them. */
@@ -44,7 +44,7 @@ export function recall(store: MemoryStore, question: string, limit = 5, now = Da
 	const found: { id: number; matched: string[]; score: number; saidAt: number }[] = [];
 	for (const id of new Set(asked.flatMap(({ all }) => [...all]))) {
 		const memory = store.memory(id)!;
-		if (![...memory.terms, ...writtenNames(memory)].some(says)) continue;
+		if (!memory.terms.some(says)) continue;
 		const matched = asked.filter(({ all }) => all.has(id));
 		const saidAt = store.evidence(id).at(-1)!.at;
 		const { halfLife, floor } = AGEING[memory.kind];
@@ -53,7 +53,7 @@ export function recall(store: MemoryStore, question: string, limit = 5, now = Da
 	found.sort((a, b) => b.score - a.score || b.saidAt - a.saidAt || b.id - a.id);
 	const recalled = found.slice(0, limit).map(({ id, matched, saidAt }): Recalled => ({ ...store.memory(id)!, saidAt, matched }));
 	if (recalled.length && recalled.length < limit) {
-		const linked = link(store, recalled, asked.filter(({ word }) => !recalled.some(({ matched }) => matched.includes(word))), Math.max(RARE, size * RARE_SHARE));
+		const linked = link(store, recalled, asked.filter(({ word }) => !everyday(word) && !recalled.some(({ matched }) => matched.includes(word))), Math.max(RARE, size * RARE_SHARE));
 		if (linked) recalled.push(linked);
 	}
 	return recalled;

@@ -82,7 +82,7 @@ export interface MemoryHost {
 
 ### 3.2 与常驻端的衔接
 * **捕获时机**：`ext-memory` 用 `onRunEnd` 读取本次 run 的条目再捕获。进程恰好在 run 结束时崩溃会漏掉这一次，可以接受。
-* **防投毒规则**：剩余入口是可能转述网页内容的会话摘要。对 `hasUntrustedInput=true` 的会话（见 4.2 B）只捕获用户本人输入的消息，不捕获摘要。
+* **防投毒规则**：剩余入口是可能转述网页内容的会话摘要。对 `hasUntrustedInput=true` 的会话（见 4.2 B）只捕获用户本人输入的消息，不捕获摘要，也不捕获子会话回流的结果。
 * **Dream 串行**：只有一个进程、一个 `suite.dream` 任务，不需要租约。每批合并在一个 SQLite 事务里提交，中途崩溃不会留下半批结果。
 
 ---
@@ -135,9 +135,10 @@ hook(ToolTask, {
     if (!sig) {
       const until = await api.memo(`approval.until.${key}`, api.now() + APPROVAL_TTL_MS, ctx);
       if ((await api.memo<boolean>(`approval.notified.${key}`, ctx)) === undefined) {
-        // 推送预览卡片至 Web UI / Telegram / 飞书（携带 taskId + key + precondition_hash）
-        await notifyApprovalPending(call, decision, api.taskId, key);
-        await api.memo(`approval.notified.${key}`, true, ctx);
+        // 推送预览卡片至 Web UI / Telegram / 飞书（携带 taskId + key + precondition_hash）。
+        // 推送失败返回 false 而不抛错（hook 抛错会直接拒绝调用）：照常休眠，Web 收件箱仍可审批，下次唤醒再推
+        const sent = await notifyApprovalPending(call, decision, api.taskId, key);
+        if (sent) await api.memo(`approval.notified.${key}`, true, ctx);
       }
       // 挂起当前 ToolTask，不占用进程，等待审批信号或 24 小时超时
       return { sleep: { signals: [ApprovalSignal.key(key)], until } };
@@ -145,7 +146,7 @@ hook(ToolTask, {
     if (sig.kind === "expired") return { block: "APPROVAL_EXPIRED" };
 
     // 4. 校验四元组：平台授权人 ID + HMAC 签名 + 参数摘要 + precondition_hash（防世界漂移）
-    const verdict = verifyApprovalSignal(sig.value, call);
+    const verdict = await verifyApprovalSignal(sig.value, call);
     if (!verdict.ok) return { block: verdict.reason };
   },
 });
@@ -155,13 +156,18 @@ hook(ToolTask, {
 * **脚本内的审批**：Code Mode 的脚本会随待审批的内层调用一起挂起，重启后回放续跑，不需要特殊处理。自研工具若用 `executeTool()` 调用其他工具，自身必须声明 `replay: "safe"`，否则重启会中断它，等待中的审批随之作废。
 * **投递信号**：signal 不校验发送者，宿主入口先验明身份（见 4.4 与 5.2），再调用 `harness.signal(taskId, ApprovalSignal, key, value, ctx)`。返回 `duplicate` 或 `closed` 时，向点击者显示“已处理或已过期”。
 * **有效期 24 小时**：夜间巡检产生的审批，次日仍可处理。
-* **急停**：`FREEZE` 先落盘 `.killswitch`，再用 `harness.inspect()` 找出 `running` 的任务，对所在会话调用 `abort()`，对 `background` 任务调用 `abortTask()`（`abort()` 停不下它们）。工具须响应 `context.abortSignal`。冻结期间宿主不投递审批，待批项在解冻后仍可批准。解冻时与进程启动时一样，补建缺失的定时任务。已经到达外部系统的请求无法撤回。
+* **前置条件**：`precondition_hash` 只用于声明了前置条件的工具，由工具给出当前状态的摘要（例如推送目标分支的 HEAD）。推送卡片时算一次，批准后重算比对；没有声明的工具跳过此项。
+* **急停**：`FREEZE` 先落盘 `.killswitch`，再用 `harness.inspect()` 查看未结束的任务，分两种处理。冻结期间宿主不投递审批；解冻时与进程启动时一样，补建缺失的定时任务。已经到达外部系统的请求无法撤回。
+  * **只在等审批的会话**：不中止，待批项在解冻后仍可批准，冻结期间重启也不丢。
+  * **还有任务在运行、排队或退避重试的会话**：调用 `abort()`；同会话里若有待批项，随之取消并告知用户。运行中的 `background` 任务另用 `abortTask()`，因为 `abort()` 停不下它们。工具须响应 `context.abortSignal`。
 
 #### B. 致命三要素（Lethal Trifecta）污点门控
 在会话级事务文档 `ConversationTrustDoc` 中维护 `{ hasPrivateContext: boolean, hasUntrustedInput: boolean }`。读过的内容会一直留在上下文里，所以标记跟随会话而不是单轮，仅在会话 reset 后清零：
-* **置位规则**：加载 `ext-memory` 或读取私有文件的会话置 `hasPrivateContext`；读取外部内容的工具在返回结果前用 `api.commit()` 置 `hasUntrustedInput`。
+* **置位规则**：加载 `ext-memory` 或读取私有文件的会话置 `hasPrivateContext`；读取外部内容的工具在返回结果前用 `api.commit()` 置 `hasUntrustedInput`。`workspace/` 里除 `NOTES.md` 外的文件可能由读过网页的会话写成，读取时同样置 `hasUntrustedInput`。
 * **纯公开网页调研**：主会话注入了个人记忆，始终带私有上下文，因此调研放进独立的 Child Conversation，不选 `ext-memory`，也不提供私有文件工具。其中只有 `hasUntrustedInput=true`，普通公开 GET/搜索保持 **L0 放行**。调研结果回流主会话时，主会话随之置 `hasUntrustedInput`。
-* **委派也是出口**：子会话的 GET 不经审批，任务文本就可能把私人信息带出去。因此两个标记都已置位的会话委派调研时，委派本身为 **L2**，卡片展示任务原文。
+* **委派也是出口**：子会话的 GET 不经审批，任务文本就可能把私人信息带出去。
+  * 两个标记都已置位的会话可能正被网页诱导，委派调研为 **L2**，卡片展示任务原文。
+  * 只有私有标记的会话委派调研仍为 L0。**接受的残余风险**：主模型若把私人信息写进任务文本，子会话读到恶意网页后可能外传这段文本，但也只有这段文本。委派工具的说明须要求任务文本只写公开信息。
 * **三要素集齐**（`hasPrivateContext && hasUntrustedInput`）：向非白名单域名发起任何外部网络请求（含 GET）自动提权为 **L2 人工确认**，阻断 URL Query 偷渡隐私。
 * **bash 与文件工具**：域名门控管不到 bash 里的 `curl`，因此直接限制 bash。无人值守巡检与调研会话用 `configure({ tools: { remove: [bash] } })` 去掉 bash，脚本也调不到它；主会话的 bash 一律 **L2**，不做命令白名单，因为 `;`、`$()` 等写法会让白名单失效；它的输出可能来自网络，执行后置 `hasUntrustedInput`。文件工具通过 Harness 的 `env` 只放行真实路径在 `workspace/` 内的读写，代理因此改不了 `suite.yaml`、`.killswitch`、`vault/` 与记忆库。
 * **双轨来源标注**：同进程走结构化 `ContentProvenance`，落盘文本保留带随机 8 位 Hex Nonce 的围栏标签（转义正文恶意闭合标记）供离线日志使用。记忆防投毒不依赖它，见 3.2。
@@ -178,7 +184,7 @@ hook(ToolTask, {
 * **事务 `GoalDoc` + 物理工作区隔离**：
   * `GoalDoc`（存 `slug`、`status`、`priority`、`acceptanceCriteria`、`watermarks`、`lastAttemptAt`、`lastSuccessAt`）随对话记录在 `conversation.commit()` 中原子提交，消除双写撕裂。
   * 物理目录严格分区：`workspace/goals/<slug>/NOTES.md`（纯人写笔记，系统绝不覆盖）、`files/`（交付物原地生成，Hook 禁止写入日志/水印）、`hidden_files/`（日志 14 天轮转、草稿按需清理、水印长期保留）。
-* **多会话并发与原生接管**：主对话（`root`）保持轻快响应；耗时研究或独立 Goal 派生 Child Conversation / `defineTask` 并发执行，进度经 `pi.live` 实时暴露，结果自动回流主会话 `pi.inbox`。
+* **多会话并发与原生接管**：主对话（`root`）保持轻快响应；耗时研究或独立 Goal 派生 Child Conversation / `defineTask` 并发执行，进度经 `pi.live` 实时暴露，结果自动回流主会话 `pi.inbox`，并使用自己的 entry kind（默认的 `pi.user` 会被记忆捕获当成用户本人的消息）。
 * **两阶段 0-Token 主动巡检（`suite.proactive_sweep`）**：
   * **Phase 1（`preflight`，0 Token）**：检查 Kill Switch、安静时段、预算余额，对活跃 Goal 跑确定性探针 `probe({ cursor, now }) -> { changed, cursor?, summary? }`，`cursor` 存于 `GoalDoc.watermarks`；无增量直接 `rt.sleepUntil(nextWindow)` 休眠。
   * **Phase 2（`deliberate`，有增量才唤醒模型）**：结合 `memory-core` 记忆与 Habits，直接把调研报告或修复补丁写入 `files/`；外发/提交自动休眠等待 `ApprovalSignal`；无实质价值则静默更新水印不打扰。
@@ -250,7 +256,7 @@ GET/POST /api/suite/*         -> 极简管理接口：goals、files、memory/dre
 | 3 | 工具触发 L2 审批进入 `sleep` 后，强杀进程（`SIGKILL`）并重启 | 重启后任务仍处于挂起态，不重复推送卡片，截止时间不变；发送 `ApprovalSignal` 后原位续跑，动作只执行一次；由 Code Mode 脚本发起的调用同样成立 |
 | 4 | 离线审批卡片被转发给非授权用户点击，或环境、调用参数已变更后点击批准 | `platformUserId`、参数摘要或 `precondition_hash` 校验失败，拒绝执行 |
 | 5 | 非安全重放的外部 L3 操作在发出后进程崩溃重启 | 绝不自动重试，落入 `L3_UNKNOWN_HALTED` 等待人工核实 |
-| 6 | 点击 Web 顶部 `FREEZE` 按钮与正在运行的后台任务并发，随后在冻结期间重启 | 中止正在运行的工具、生成与后台任务，阻断后续调用；待批项保留，解冻后仍可批准 |
+| 6 | 点击 Web 顶部 `FREEZE` 按钮与正在运行的后台任务并发，随后在冻结期间重启 | 中止正在运行的工具、生成与后台任务，阻断后续调用；只在等审批的会话不受影响，解冻后仍可批准 |
 | 7 | 独立调研会话 vs. 主会话读恶意网页后被诱导 GET 外传（含下一轮才外传、改用 bash `curl` 外传、把私人信息写进调研任务外传） | 调研会话 GET 保持 L0；主会话向非白名单域名 GET 与委派调研都提权为 L2；调研与巡检会话没有 bash，主会话 bash 需审批 |
 | 8 | 外部网页包含恶意规则文本 | 该会话只捕获用户本人消息，恶意规则不进入 `memory-core` 长期记忆 |
 | 9 | 主动巡检目标无增量变化 | Stage 1 零 Token 退出并休眠至下一时间窗，不产生任何打扰 |

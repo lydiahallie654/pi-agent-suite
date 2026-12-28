@@ -159,7 +159,7 @@ test("undo leaves alone what the user has corrected since, and learns again what
 
 	assert.deepEqual(store.undoDream(id), { restored: 2, kept: 2 });
 	assert.deepEqual(active(store), ["提交信息写英文", "提交信息用一句话", "部署用 Podman"]);
-	assert.deepEqual(store.toLearn(1_000).map((message) => message.id), [again]);
+	assert.deepEqual(store.toLearn(1_000, 8).map((message) => message.id), [again]);
 });
 
 test("a Dream that was cut off goes on as the same Dream, without asking about the first batch again", async (t) => {

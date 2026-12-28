@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkPlan, checkTitle, describeMeasures, describeOpen, gate, measures, nextTasks } from "./loop.mjs";
+import { checkPlan, checkTitle, describeMeasures, describeOpen, gate, measures, nextTasks, outcome } from "./loop.mjs";
 
 const plan = (change = {}) => ({
 	externalReviewer: "outside",
@@ -159,4 +159,13 @@ test("gate passes only a reviewed, green, current head", () => {
 	}
 	assert.match(gate({ ...ok, reviews: [opinion(7, "COMMENTED"), opinion(8, "COMMENTED")], comments: [...ok.comments, answer(7)] })[0], /review 8/);
 	assert.match(gate({ ...ok, reviews: [opinion(7, "APPROVED", "someone")], now: later - 1 })[0], /waiting for outside/);
+
+	// Our own review starts once its verdict is all that is missing: what the external seat already found is dealt with first.
+	assert.equal(outcome(gate(ok)), "ok");
+	const unreviewed = { ...ok, comments: [say(`REVIEW fail ${"b".repeat(40)}`)] };
+	assert.equal(outcome(gate(unreviewed)), "review");
+	assert.equal(outcome(gate({ ...unreviewed, reviews: [opinion(7, "COMMENTED")] })), "fail");
+	assert.equal(outcome(gate({ ...unreviewed, reviews: [opinion(7, "COMMENTED")], comments: [...unreviewed.comments, answer(7)] })), "review");
+	assert.equal(outcome(gate({ ...unreviewed, behind: 1 })), "fail");
+	assert.equal(outcome(gate({ ...ok, comments: [say(`REVIEW fail ${sha}`)] })), "fail", "the same head is not reviewed again");
 });

@@ -3,7 +3,8 @@
 //   check          docs/plan.json is consistent
 //   next           the three measures, what is in flight, and what can be started now
 //   title <title>  a PR title claims a task
-//   gate <pr>      may this PR be merged; last line is RESULT ok or RESULT fail
+//   gate <pr>      may this PR be merged; last line is RESULT ok, RESULT fail, or RESULT review when only our own
+//                  review of this head is missing
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -186,6 +187,12 @@ export function gate({ pr, checks, behind, comments: all, reviews, externalRevie
 	return reasons;
 }
 
+/** The gate's last line. Our own review starts at "review", so it never runs on a head that has to change anyway. */
+export function outcome(reasons) {
+	if (!reasons.length) return "ok";
+	return reasons.every((reason) => reason.startsWith("no review verdict")) ? "review" : "fail";
+}
+
 function api(path) {
 	return JSON.parse(execFileSync("gh", ["api", path], { encoding: "utf8", maxBuffer: 1 << 26 }));
 }
@@ -237,7 +244,7 @@ function main([command, ...args]) {
 			now: Date.now(),
 		});
 		for (const reason of reasons) console.log(reason);
-		console.log(reasons.length ? "RESULT fail" : "RESULT ok");
+		console.log(`RESULT ${outcome(reasons)}`);
 		if (reasons.length) process.exitCode = 1;
 	} else {
 		console.error("usage: loop.mjs check | next | title <title> | gate <pr>");

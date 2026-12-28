@@ -114,6 +114,19 @@ test("a call waits also when telling the user fails, and the next wake tells aga
 	await last.harness.close(context);
 });
 
+test("a call goes on waiting when the tool that comes back after a restart cannot preview it", async (t) => {
+	const home = temporary(t);
+	const before = await open(home, [calls("send", { to: "bob" })], [sending(home)]);
+	await before.go();
+	const asked = await waiting(before);
+	await before.harness.close(context);
+
+	const changed = { ...sendTool(home), preview: () => assert.fail("asked again") };
+	const after = await open(home, [], [defineExtension({ name: "sending", tools: [changed] })]);
+	assert.deepEqual(await waiting(after), asked);
+	await after.harness.close(context);
+});
+
 test("an approval does not hold for other arguments", async (t) => {
 	const home = temporary(t);
 	let to = "bob";

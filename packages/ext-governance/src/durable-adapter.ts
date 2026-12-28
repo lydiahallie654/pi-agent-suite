@@ -71,8 +71,9 @@ export function createGovernance({ notify }: GovernanceOptions): Governance {
 					if (verdict === "allow") return undefined;
 					if (verdict !== "ask") return verdict;
 
-					const asked = { tool: call.name, level: tool.level, preview: tool.preview!(call.arguments), until: api.now() + APPROVAL_TTL_MS };
-					const question = await api.memo<Question>(questionMemo(key), asked, context);
+					const question =
+						(await api.memo<Question>(questionMemo(key), context)) ??
+						(await api.memo<Question>(questionMemo(key), { tool: call.name, level: tool.level, preview: tool.preview!(call.arguments), until: api.now() + APPROVAL_TTL_MS }, context));
 					const notified = `approval.notified.${key}`;
 					if ((await api.memo<boolean>(notified, context)) === undefined) {
 						let sent = false;

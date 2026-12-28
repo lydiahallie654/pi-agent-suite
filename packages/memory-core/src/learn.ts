@@ -1,6 +1,7 @@
 import type { Usage } from "@earendil-works/pi-ai";
 import { ask, listIn, UnreadableReply, type MemoryHost } from "./host.ts";
 import type { Memory, MemoryKind, MemoryStore, Message, NewMemory } from "./store.ts";
+import { ends } from "./words.ts";
 
 const BATCH_BYTES = 24_000;
 /** How much is shown of one message, such as one with a whole log pasted into it, and of an earlier one. */
@@ -25,9 +26,9 @@ Return only a JSON object {"memories": [...]}, with an empty list when there is 
 - a correction or a newer state of something in "records": the same, and "replaces", the list of ids of the records that no longer hold. Keep in "content" whatever else they said that still holds.
 - the same thing as a record, said again: only "same", the id of that record.
 
-"content" is one statement in the person's language that can be understood without the conversation, keeping names, numbers, paths and conditions exactly. "terms" is up to 8 other words someone may look for it by: synonyms, and the same terms in English and Chinese.
+"content" is one statement in the person's language that can be understood without the conversation, keeping names, numbers, paths and conditions exactly. "terms" is up to 8 words or names that say what it is about and that someone may look for it by, with synonyms, each in English and Chinese; no word that would fit most statements.
 
-Example: {"memories":[{"message":12,"quote":"以后别用 yarn 了，都用 pnpm","kind":"preference","content":"装依赖一律用 pnpm，不用 yarn","terms":["包管理器","package manager"],"replaces":[3]},{"message":13,"quote":"提交信息写英文","same":8}]}`;
+Example: {"memories":[{"message":12,"quote":"以后别用 yarn 了，都用 pnpm","kind":"preference","content":"装依赖一律用 pnpm，不用 yarn","terms":["依赖","dependencies","包管理器","package manager","pnpm"],"replaces":[3]},{"message":13,"quote":"提交信息写英文","same":8}]}`;
 
 export interface Learned {
 	/** Messages read. */
@@ -79,8 +80,7 @@ export async function learn(store: MemoryStore, host: MemoryHost, signal: AbortS
 
 /** A message as the model sees it: its beginning and end when it is too long. */
 function show({ id, at, text }: Message & { id: number }, most: number): { id: number; date: string; text: string } {
-	const short = text.length <= most ? text : `${text.slice(0, most / 2)}\n[…]\n${text.slice(-most / 2)}`;
-	return { id, date: new Date(at).toISOString().slice(0, 10), text: short };
+	return { id, date: new Date(at).toISOString().slice(0, 10), text: ends(text, most) };
 }
 
 /** Records one item of a reply, if it holds. `records` are those in use that the model was shown. */

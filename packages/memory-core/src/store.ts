@@ -32,7 +32,7 @@ CREATE TABLE evidence (
 	quote TEXT NOT NULL,
 	PRIMARY KEY (memory, message)
 ) STRICT, WITHOUT ROWID;
-CREATE VIRTUAL TABLE memory_words USING fts5 (words, content='', contentless_delete=1);
+CREATE VIRTUAL TABLE memory_words USING fts5 (words, content='', contentless_delete=1, tokenize='porter unicode61');
 `;
 
 /** How the user wants things done; how something is; where a piece of work stands. */
@@ -61,7 +61,7 @@ export interface Evidence {
 export interface NewMemory {
 	kind: MemoryKind;
 	content: string;
-	/** Other words someone may look for it by, such as the same terms in another language. */
+	/** What it is about, in the words someone may look for it by, in more than one language. */
 	terms: readonly string[];
 	evidence: readonly Evidence[];
 }
@@ -193,6 +193,23 @@ export class MemoryStore {
 			.prepare("SELECT * FROM memories WHERE retired_at IS NULL AND id IN (SELECT memory FROM evidence WHERE message IN (SELECT value FROM json_each(?))) ORDER BY id")
 			.all(JSON.stringify(messages))
 			.map(toMemory);
+	}
+
+	/** The ids of the memories in use that say this word or phrase. */
+	saying(phrase: string): Set<number> {
+		const query = words(phrase).join(" ");
+		if (!query) return new Set();
+		return new Set(this.db.prepare("SELECT rowid AS id FROM memory_words WHERE memory_words MATCH ?").all(`"${query}"`).map((row) => Number(row.id)));
+	}
+
+	/** How many memories are in use. */
+	size(): number {
+		return Number(this.db.prepare("SELECT count(*) AS n FROM memories WHERE retired_at IS NULL").get()!.n);
+	}
+
+	/** The memories this one took the place of. */
+	replacedBy(id: number): Memory[] {
+		return this.db.prepare("SELECT * FROM memories WHERE replaced_by = ? ORDER BY id").all(id).map(toMemory);
 	}
 
 	/** Memories in use that share a word with `text`, best match first. */

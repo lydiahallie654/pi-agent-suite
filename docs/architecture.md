@@ -172,17 +172,18 @@ hook(ToolTask, {
 
 ### 4.3 `ext-autonomy`（事务 Goal、多会话协作与两阶段巡检）
 * **事务 `GoalDoc` + 物理工作区隔离**：
-  * `GoalDoc`（存 `slug`、`status`、`priority`、`acceptanceCriteria`、`watermarks`、`lastAttemptAt`、`lastSuccessAt`）随对话记录在 `conversation.commit()` 中原子提交，消除双写撕裂。
+  * `GoalDoc`（存 `slug`、`status`、`priority`、`acceptanceCriteria`、`probe`（看什么，例如网址）、`watermarks`、`lastAttemptAt`、`lastSuccessAt`）随对话记录在 `conversation.commit()` 中原子提交，消除双写撕裂。
   * 物理目录严格分区：`workspace/goals/<slug>/NOTES.md`（纯人写笔记，系统绝不覆盖）、`files/`（交付物原地生成，Hook 禁止写入日志/水印）、`hidden_files/`（日志 14 天轮转、草稿按需清理、水印长期保留）。
-* **多会话并发与原生接管**：主对话（`root`）保持轻快响应；耗时研究或独立 Goal 派生 Child Conversation / `defineTask` 并发执行，进度经 `pi.live` 实时暴露，子会话由 `background` 任务持有（或 `ownerless`），不归父会话的工具调用所有，否则急停中止父会话时会连带取消子会话的待批项，等审批期间也会卡住主会话；持有任务要休眠等待，一直处于运行中的话，急停中止它时同样会取消；结果自动回流主会话 `pi.inbox`，并使用自己的 entry kind（默认的 `pi.user` 会被记忆捕获当成用户本人的消息）。
+* **多会话并发与原生接管**：主对话（`root`）保持轻快响应；耗时研究或独立 Goal 派生 Child Conversation / `defineTask` 并发执行，每个 Goal 一个 `ownerless` 子会话，`GoalDoc` 存在其中，巡检也在里面跑；进度经 `pi.live` 实时暴露，子会话由 `background` 任务持有（或 `ownerless`），不归父会话的工具调用所有，否则急停中止父会话时会连带取消子会话的待批项，等审批期间也会卡住主会话；持有任务要休眠等待，一直处于运行中的话，急停中止它时同样会取消；结果自动回流主会话 `pi.inbox`，并使用自己的 entry kind（默认的 `pi.user` 会被记忆捕获当成用户本人的消息）。
 * **两阶段 0-Token 主动巡检（`suite.proactive_sweep`）**：
   * **Phase 1（`preflight`，0 Token）**：检查 Kill Switch、安静时段、预算余额，对活跃 Goal 跑确定性探针 `probe({ cursor, now }) -> { changed, cursor?, summary? }`，`cursor` 存于 `GoalDoc.watermarks`；无增量直接 `rt.sleepUntil(nextWindow)` 休眠。
   * **Phase 2（`deliberate`，有增量才唤醒模型）**：结合 `memory-core` 记忆与 Habits，直接把调研报告或修复补丁写入 `files/`；外发/提交自动休眠等待 `ApprovalSignal`；无实质价值则静默更新水印不打扰。
-* **预算与熔断**：复用 Pi Durable `pi.usage` 叠加全套件日预算，按 `前台对话 > 异常诊断 > 记忆捕获 > Dream > 主动巡检/蒸馏` 优先级限流；`AUTH_DENIED`/`RATE_LIMIT` 立即停止重试，普通脚本报错连续 3 次熔断告警。
+* **预算与熔断**：复用 Pi Durable `pi.usage` 叠加全套件日预算，按 `前台对话 > 异常诊断 > 记忆捕获 > Dream > 主动巡检/蒸馏` 优先级限流，外部 Side Chat 归最后一级；`AUTH_DENIED`/`RATE_LIMIT` 立即停止重试，普通脚本报错连续 3 次熔断告警。
 
 ### 4.4 `ext-channels`（离桌审批与对外最小披露）
 * **首个外部通道**：飞书（Victor 选定），用企业自建应用的长连接，不需要公网地址；将用户消息转成带 `requestId` 的 `conversation.submit()`，`requestId` 取飞书的 `message_id`，因为飞书可能重复推送。
 * **离桌一键审批**：收到待批事件后推送带人话预览的交互卡片，回调数据只含 `taskId`、`key` 与批准/拒绝；回调强制校验 **点击人的 `open_id` 授权白名单**（长连接在建连时鉴权，没有逐条签名），通过后直接发射 `ApprovalSignal` 毫秒级唤醒休眠任务。
+* **主动推送**：Goal 会话的交付和待批推到飞书，安静时段内不推，结束后合成一条，同一个 Goal 在冷却期内只推一次；主会话的审批卡片随时发。
 * **外部 Side Chats 最小披露（Discretion）**：面向群聊或第三方联系人创建隔离 Side Conversation，加载独立 `discretion-policies.yaml`，严禁泄露无关日程或私人记忆；外部来信不算用户本人的消息，不进入记忆。
 
 ### 4.5 `ext-foundry`（证据驱动技能进化 + 热挂载）

@@ -45,7 +45,8 @@ export interface Learned {
 
 /**
  * Learn from every message not learned from yet. Stops early when the host allows no more calls; what is left waits for
- * the next time, and so does a batch whose call failed.
+ * the next time, and so does a batch whose call failed. Wait for one call to end before the next: two at once would learn
+ * the same messages twice.
  */
 export async function learn(store: MemoryStore, host: MemoryHost, signal: AbortSignal): Promise<Learned> {
 	const total: Learned = { messages: 0, added: 0, replaced: 0, confirmed: 0, dropped: 0, usage: [] };

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkPlan, checkTitle, gate, nextTasks, verdict } from "./loop.mjs";
+import { checkPlan, checkTitle, gate, nextTasks } from "./loop.mjs";
 
 const plan = (change = {}) => ({
 	externalReviewer: "outside",
@@ -71,15 +71,16 @@ test("a title that changes behaviour claims a known task", () => {
 
 test("gate passes only a reviewed, green, current head", () => {
 	const sha = "a".repeat(40);
-	const say = (body, author_association = "OWNER", login = "us") => ({ body, author_association, user: { login } });
-	const reviewed = (state, commit_id = sha, login = "outside") => ({ state, commit_id, user: { login } });
+	const say = (body, author_association = "OWNER", login = "us") => ({ body, author_association, user: { login }, created_at: "2026-01-01T00:00:00Z" });
+	const later = Date.parse("2026-01-01T02:00:00Z");
 	const ok = {
 		pr: { state: "open", draft: false, base: { ref: "main" }, head: { sha } },
 		checks: [{ name: "check", conclusion: "success" }],
 		behind: 0,
 		comments: [say(`fine\nREVIEW pass ${sha}`)],
-		reviews: [reviewed("APPROVED")],
+		reviews: [],
 		externalReviewer: "outside",
+		now: later,
 	};
 	assert.deepEqual(gate(ok), []);
 	assert.match(gate({ ...ok, checks: [] })[0], /no CI/);
@@ -92,12 +93,18 @@ test("gate passes only a reviewed, green, current head", () => {
 	assert.match(gate({ ...ok, comments: [say(`REVIEW pass ${"b".repeat(40)}`)] })[0], /no review verdict/);
 	assert.match(gate({ ...ok, comments: [say(`REVIEW pass ${sha}`, "NONE")] })[0], /no review verdict/);
 	assert.match(gate({ ...ok, comments: [say(`REVIEW pass ${sha}`, "OWNER", "outside")] })[0], /no review verdict/);
-	assert.match(gate({ ...ok, reviews: [] })[0], /outside: no review/);
-	assert.match(gate({ ...ok, reviews: [reviewed("APPROVED", "b".repeat(40))] })[0], /outside: no review/);
-	assert.match(gate({ ...ok, reviews: [reviewed("APPROVED", sha, "someone")] })[0], /outside: no review/);
-	assert.match(gate({ ...ok, reviews: [reviewed("COMMENTED")] })[0], /outside: no review/);
-	assert.match(gate({ ...ok, reviews: [reviewed("APPROVED"), reviewed("CHANGES_REQUESTED")] })[0], /CHANGES_REQUESTED/);
-	assert.match(gate({ ...ok, reviews: [reviewed("APPROVED"), reviewed("DISMISSED")] })[0], /DISMISSED/);
-	assert.deepEqual(gate({ ...ok, reviews: [reviewed("CHANGES_REQUESTED"), reviewed("APPROVED"), reviewed("COMMENTED")] }), []);
-	assert.equal(verdict([say(`REVIEW pass ${sha}`), say(`REVIEW fail ${sha}`)], sha), "fail");
+	assert.match(gate({ ...ok, comments: [...ok.comments, say(`REVIEW fail ${sha}`)] })[0], /review failed/);
+
+	// The external seat: its approval is not asked for, its opinions are answered, its silence holds nothing up for long.
+	const opinion = (id, state, login = "outside") => ({ id, state, user: { login } });
+	const answer = (id, ...by) => say(`not taken: ...\nEXTERNAL ${id} answered`, ...by);
+	assert.match(gate({ ...ok, now: later - 1 })[0], /waiting for outside until 2026-01-01T02:00/);
+	for (const state of ["APPROVED", "CHANGES_REQUESTED", "COMMENTED"]) {
+		const reviews = [opinion(7, state)];
+		assert.match(gate({ ...ok, reviews })[0], /outside: review 7 is not answered/);
+		assert.deepEqual(gate({ ...ok, reviews, comments: [...ok.comments, answer(7)], now: 0 }), []);
+		assert.match(gate({ ...ok, reviews, comments: [...ok.comments, answer(7, "OWNER", "outside")] })[0], /not answered/);
+	}
+	assert.match(gate({ ...ok, reviews: [opinion(7, "COMMENTED"), opinion(8, "COMMENTED")], comments: [...ok.comments, answer(7)] })[0], /review 8/);
+	assert.match(gate({ ...ok, reviews: [opinion(7, "APPROVED", "someone")], now: later - 1 })[0], /waiting for outside/);
 });

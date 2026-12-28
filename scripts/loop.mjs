@@ -3,7 +3,7 @@
 //   check          docs/plan.json is consistent
 //   next           what can be started now, and what is in flight
 //   title <title>  a PR title claims a task
-//   gate <pr> [owner/repo]   may this PR be merged; last line is RESULT ok or RESULT fail
+//   gate <pr>      may this PR be merged; last line is RESULT ok or RESULT fail
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -81,26 +81,38 @@ export function nextTasks(plan, openTitles) {
 	};
 }
 
-/** Our own review: the newest verdict line for exactly this head. The repository is public, so only its members' lines count. */
-export function verdict(comments, sha, externalReviewer) {
-	let result;
-	for (const comment of comments) {
-		if (comment.user.login === externalReviewer) continue; // that seat is separate and cannot stand in for this one
-		if (!["OWNER", "MEMBER", "COLLABORATOR"].includes(comment.author_association)) continue;
-		for (const match of comment.body.matchAll(/^`?REVIEW (pass|fail) ([0-9a-f]{40})`?\s*$/gm)) if (match[2] === sha) result = match[1];
-	}
-	return result;
+/** Our own comments. The repository is public, so only its members' count, and the external seat cannot stand in for us. */
+function ours(comments, externalReviewer) {
+	return comments.filter(
+		(comment) => comment.user.login !== externalReviewer && ["OWNER", "MEMBER", "COLLABORATOR"].includes(comment.author_association),
+	);
 }
 
-/** The external seat: that account's newest GitHub approval or change request on exactly this head. */
-export function externalVerdict(reviews, sha, externalReviewer) {
-	return reviews.findLast(
-		(review) =>
-			review.user?.login === externalReviewer && review.commit_id === sha && ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(review.state),
-	)?.state;
+/** Our own review: the newest verdict line for exactly this head, and when it was given. */
+export function verdict(comments, sha) {
+	let newest;
+	for (const comment of comments)
+		for (const match of comment.body.matchAll(/^`?REVIEW (pass|fail) ([0-9a-f]{40})`?\s*$/gm))
+			if (match[2] === sha) newest = { result: match[1], at: Date.parse(comment.created_at) };
+	return newest;
 }
 
-export function gate({ pr, checks, behind, comments, reviews, externalReviewer }) {
+const EXTERNAL_WAIT = 2 * 60 * 60 * 1000;
+
+/**
+ * The external seat gives opinions and decides nothing: whether it approves is not asked. What must hold is that it had
+ * time to speak, and that everything it said was answered.
+ */
+export function externalReasons({ reviews, comments, reviewedAt, now, externalReviewer }) {
+	const opinions = reviews.filter((review) => review.user?.login === externalReviewer);
+	if (!opinions.length && now < reviewedAt + EXTERNAL_WAIT)
+		return [`waiting for ${externalReviewer} until ${new Date(reviewedAt + EXTERNAL_WAIT).toISOString()}`];
+	const answered = new Set(comments.flatMap((comment) => [...comment.body.matchAll(/^`?EXTERNAL (\d+) answered`?\s*$/gm)].map((match) => match[1])));
+	return opinions.filter((review) => !answered.has(String(review.id))).map((review) => `${externalReviewer}: review ${review.id} is not answered`);
+}
+
+export function gate({ pr, checks, behind, comments: all, reviews, externalReviewer, now }) {
+	const comments = ours(all, externalReviewer);
 	const reasons = [];
 	if (pr.state !== "open") reasons.push(`PR is ${pr.state}`);
 	if (pr.draft) reasons.push("PR is a draft");
@@ -110,10 +122,9 @@ export function gate({ pr, checks, behind, comments, reviews, externalReviewer }
 	const latest = new Map([...checks].sort((a, b) => a.id - b.id).map((check) => [check.name, check]));
 	for (const check of latest.values())
 		if (!["success", "skipped", "neutral"].includes(check.conclusion)) reasons.push(`CI ${check.name}: ${check.conclusion ?? check.status}`);
-	const review = verdict(comments, pr.head.sha, externalReviewer);
-	if (review !== "pass") reasons.push(review ? "review failed" : `no review verdict for ${pr.head.sha}`);
-	const external = externalVerdict(reviews, pr.head.sha, externalReviewer);
-	if (external !== "APPROVED") reasons.push(`${externalReviewer}: ${external ?? "no review"} on ${pr.head.sha}`);
+	const review = verdict(comments, pr.head.sha);
+	if (review?.result !== "pass") reasons.push(review ? "review failed" : `no review verdict for ${pr.head.sha}`);
+	reasons.push(...externalReasons({ reviews, comments, reviewedAt: review?.at, now, externalReviewer }));
 	return reasons;
 }
 
@@ -143,18 +154,19 @@ function main([command, ...args]) {
 	} else if (command === "title") {
 		if (!fail(checkTitle(args[0] ?? "", plan))) console.log("title ok");
 	} else if (command === "next") {
-		// A task may name another repository, where its PR is opened.
-		const repos = new Set([plan.repo, ...plan.tasks.flatMap((task) => task.repo ?? [])]);
-		const prs = [...repos].flatMap((repo) => pages(`repos/${repo}/pulls`)).filter((pr) => claimed(pr.title).length);
+		const prs = pages(`repos/${plan.repo}/pulls`).filter((pr) => claimed(pr.title).length);
+		// Where the external seat puts what it found after a merge, or outside any PR.
+		const opinions = api(`repos/${plan.repo}/issues?creator=${plan.externalReviewer}&per_page=100`).filter((issue) => !issue.pull_request);
 		const { ready, human, blocked } = nextTasks(plan, prs.map((pr) => pr.title));
-		const line = (task) => `  ${task.id} ${task.what}${task.repo ? ` [${task.repo}]` : ""}`;
+		const line = (task) => `  ${task.id} ${task.what}`;
 		console.log(`phase ${plan.phase}`);
 		console.log(["in flight:", ...prs.map((pr) => `  ${pr.title} ${pr.html_url} (updated ${pr.updated_at})`)].join("\n"));
+		console.log(["external opinions to answer first:", ...opinions.map((issue) => `  ${issue.title} ${issue.html_url}`)].join("\n"));
 		console.log(["ready:", ...ready.map(line)].join("\n"));
 		console.log(["waiting on a person:", ...human.map((task) => `${line(task)} (${task.owner})`)].join("\n"));
 		console.log(["blocked:", ...blocked.map((task) => `${line(task)} (needs ${task.needs.join(", ")})`)].join("\n"));
 	} else if (command === "gate" && /^\d+$/.test(args[0] ?? "")) {
-		const repo = args[1] ?? plan.repo;
+		const repo = plan.repo;
 		const pr = api(`repos/${repo}/pulls/${args[0]}`);
 		const reasons = gate({
 			pr,
@@ -163,12 +175,13 @@ function main([command, ...args]) {
 			comments: pages(`repos/${repo}/issues/${args[0]}/comments`),
 			reviews: pages(`repos/${repo}/pulls/${args[0]}/reviews`),
 			externalReviewer: plan.externalReviewer,
+			now: Date.now(),
 		});
 		for (const reason of reasons) console.log(reason);
 		console.log(reasons.length ? "RESULT fail" : "RESULT ok");
 		if (reasons.length) process.exitCode = 1;
 	} else {
-		console.error("usage: loop.mjs check | next | title <title> | gate <pr> [owner/repo]");
+		console.error("usage: loop.mjs check | next | title <title> | gate <pr>");
 		process.exitCode = 2;
 	}
 }

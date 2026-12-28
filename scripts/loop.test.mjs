@@ -97,6 +97,7 @@ test("gate passes only a reviewed, green, current head", () => {
 	assert.match(gate({ ...ok, reviews: [reviewed("APPROVED", sha, "someone")] })[0], /outside: no review/);
 	assert.match(gate({ ...ok, reviews: [reviewed("COMMENTED")] })[0], /outside: no review/);
 	assert.match(gate({ ...ok, reviews: [reviewed("APPROVED"), reviewed("CHANGES_REQUESTED")] })[0], /CHANGES_REQUESTED/);
+	assert.match(gate({ ...ok, reviews: [reviewed("APPROVED"), reviewed("DISMISSED")] })[0], /DISMISSED/);
 	assert.deepEqual(gate({ ...ok, reviews: [reviewed("CHANGES_REQUESTED"), reviewed("APPROVED"), reviewed("COMMENTED")] }), []);
 	assert.equal(verdict([say(`REVIEW pass ${sha}`), say(`REVIEW fail ${sha}`)], sha), "fail");
 });

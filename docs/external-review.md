@@ -12,6 +12,18 @@ for repo in lydiahallie654/pi-agent-suite btnalit/pi-memory-evolution; do
 done
 ```
 
+**全流程都在 PR 里**，按 PR 属于哪个环节决定重点：
+
+| 环节 | PR 里是什么 | 重点 |
+|---|---|---|
+| 方案 | `docs/architecture.md` | 前提是否属实、能否更简单、有没有自相矛盾 |
+| 任务拆分 | `docs/plan.json` 的 `tasks`、`exits` | 方案要求的有没有漏成任务；出口能不能被测试证明 |
+| 实现与测试 | 代码 | 下面三条 |
+| 出口验收 | `docs/plan.json` 里新写的 `met` | 亲自跑证据，确认它证明的就是那条出口 |
+| 流程本身 | `CLAUDE.md`、`scripts/`、`.github/`、本文件 | 有没有让哪个环节绕过审查 |
+
+发现有产出没经过 PR，就在相关 PR 里指出并要求修改。
+
 **审什么**
 
 1. 对不对：有没有真实输入会让它出错。审批、凭据、外发、kill switch 和数据库 schema 逐行看。

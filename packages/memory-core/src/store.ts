@@ -34,11 +34,19 @@ CREATE TABLE memories (
 	created_at INTEGER NOT NULL,
 	retired_at INTEGER,
 	replaced_by INTEGER REFERENCES memories (id),
-	-- The Dreams that made it and that retired it; 1 once a Dream has looked at it beside its neighbours.
+	-- The Dreams that made it and that retired it; 1 once a Dream has looked at it, as it is now, beside its neighbours.
 	made_in INTEGER REFERENCES dreams (id),
 	retired_in INTEGER REFERENCES dreams (id),
 	tidied INTEGER NOT NULL DEFAULT 0
 ) STRICT;
+-- Memories that an undone Dream had put together, by what they went into. No Dream does so again until the user has said
+-- one of them again.
+CREATE TABLE apart (
+	memory INTEGER NOT NULL REFERENCES memories (id),
+	dream INTEGER NOT NULL REFERENCES dreams (id),
+	heir INTEGER NOT NULL,
+	PRIMARY KEY (memory, dream, heir)
+) STRICT, WITHOUT ROWID;
 CREATE TABLE evidence (
 	memory INTEGER NOT NULL REFERENCES memories (id),
 	message INTEGER NOT NULL REFERENCES messages (id),
@@ -205,9 +213,12 @@ export class MemoryStore {
 		this.index(id, line[0]!.content as string, terms);
 	}
 
-	/** The user said it again. A message counts once for a memory. */
+	/** The user said it again, so it is to be looked at again. A message counts once for a memory. */
 	addEvidence(memory: number, { message, quote }: Evidence): void {
-		this.db.prepare("INSERT INTO evidence (memory, message, quote) VALUES (?, ?, ?) ON CONFLICT DO NOTHING").run(memory, message, quote);
+		const { changes } = this.db.prepare("INSERT INTO evidence (memory, message, quote) VALUES (?, ?, ?) ON CONFLICT DO NOTHING").run(memory, message, quote);
+		if (!changes) return;
+		this.untidy([memory]);
+		this.db.prepare("DELETE FROM apart WHERE memory = ? AND (SELECT at FROM messages WHERE id = ?) > (SELECT undone_at FROM dreams WHERE id = dream)").run(memory, message);
 	}
 
 	/** Take a memory out of use, for the one that replaces it if there is one. */
@@ -218,7 +229,10 @@ export class MemoryStore {
 				.run(now, replacedBy ?? null, dream ?? null, id);
 			if (!changes) throw new Error(`memory ${id} is not in use`);
 			this.db.prepare("DELETE FROM memory_words WHERE rowid = ?").run(id);
-			if (dream && replacedBy) this.inherit(replacedBy);
+			if (dream && replacedBy) {
+				this.inherit(replacedBy);
+				this.untidy([replacedBy]);
+			}
 		});
 	}
 
@@ -291,7 +305,7 @@ export class MemoryStore {
 			.map((row) => ({ ...toMemory(row), sessions: Number(row.sessions) }));
 	}
 
-	/** Memories in use that no Dream has looked at yet. */
+	/** Memories in use that no Dream has looked at as they are now. */
 	untidied(): Memory[] {
 		return this.db.prepare("SELECT * FROM memories WHERE retired_at IS NULL AND NOT tidied ORDER BY id").all().map(toMemory);
 	}
@@ -300,12 +314,34 @@ export class MemoryStore {
 		for (const id of ids) this.db.prepare("UPDATE memories SET tidied = 1 WHERE id = ?").run(id);
 	}
 
-	/** Memories in use, by what they say to the letter: only where several say the same, and one is new since the last Dream. */
+	/** Gives memories another turn: each time there is more to them than when a Dream last looked. */
+	private untidy(ids: Iterable<number>): void {
+		for (const id of ids) this.db.prepare("UPDATE memories SET tidied = 0 WHERE id = ?").run(id);
+	}
+
+	/** Whether an undo took any two of these apart. */
+	apart(ids: readonly number[]): boolean {
+		return !!this.db
+			.prepare("SELECT 1 FROM apart JOIN json_each(?) ON memory = value GROUP BY dream, heir HAVING count(*) > 1")
+			.get(JSON.stringify(ids));
+	}
+
+	/** What was taken apart from any of `ids` is to stay apart from this one too, which was made of them or is a part of them. */
+	keepApart(id: number, ids: readonly number[]): void {
+		this.db.prepare("INSERT OR IGNORE INTO apart SELECT ?, dream, heir FROM apart WHERE memory IN (SELECT value FROM json_each(?))").run(id, JSON.stringify(ids));
+	}
+
+	/** Memories in use that say the same to the letter, one of them new since the last Dream, but for what an undo took apart. */
 	repeated(): Memory[][] {
 		return this.db
 			.prepare("SELECT json_group_array(id) AS ids FROM memories WHERE retired_at IS NULL GROUP BY kind, content HAVING count(*) > 1 AND NOT min(tidied) ORDER BY min(id)")
 			.all()
-			.map(({ ids }) => (JSON.parse(ids as string) as number[]).sort((a, b) => a - b).map((id) => this.memory(id)!));
+			.map(({ ids }) => {
+				const same: number[] = [];
+				for (const id of (JSON.parse(ids as string) as number[]).sort((a, b) => a - b)) if (!this.apart([...same, id])) same.push(id);
+				return same.map((id) => this.memory(id)!);
+			})
+			.filter(({ length }) => length > 1);
 	}
 
 	/** The Dream that has not finished, or a new one. */
@@ -334,7 +370,8 @@ export class MemoryStore {
 	/**
 	 * Take back what a Dream did: what it retired is in use again, and what it made is gone. Where the user has corrected
 	 * the result since, that part stays as it is and is counted in `kept`. Throws when a later Dream built on a result:
-	 * that one is to be undone first.
+	 * that one is to be undone first. What is back is looked at again, but no Dream puts together again what this took
+	 * apart until the user has said one of them again.
 	 */
 	undoDream(dream: number, now = Date.now()): { restored: number; kept: number } {
 		return this.transaction(() => {
@@ -359,12 +396,16 @@ export class MemoryStore {
 				)
 				.all(dream);
 			const restored = undone.filter((row) => row.made_in !== dream).map((row) => row.id as number);
+			const went = new Map(undone.map((row) => [row.id, row.replaced_by]));
+			const heir = (id: number): number => (went.get(id) ? heir(went.get(id) as number) : id);
+			const groups = restored.map((id) => [id, heir(id)] as const);
 			for (const id of restored) this.db.prepare("UPDATE memories SET retired_at = NULL, replaced_by = NULL, retired_in = NULL WHERE id = ?").run(id);
+			for (const [id, into] of groups) this.keepApart(id, [into]);
 			this.forgetMade(undone.filter((row) => row.made_in === dream).map((row) => row.id as number), restored);
-			// What this took back is not to be done again.
-			const back = undone.flatMap((row) => [row.id as number, row.replaced_by as number]).filter((id) => this.inUse(id));
-			this.tidied(back);
-			for (const id of back) this.inherit(id);
+			for (const [id, into] of groups)
+				for (const one of [id, into]) if (this.inUse(one)) this.db.prepare("INSERT OR IGNORE INTO apart VALUES (?, ?, ?)").run(one, dream, into);
+			for (const id of new Set(groups.flat())) if (this.inUse(id)) this.inherit(id);
+			this.untidy(restored);
 			const { kept } = this.db.prepare("SELECT count(*) AS kept FROM memories WHERE retired_in = ?1 AND made_in IS NOT ?1").get(dream)!;
 			return { restored: restored.length, kept: Number(kept) };
 		});
@@ -379,7 +420,7 @@ export class MemoryStore {
 				AND id NOT IN (SELECT message FROM evidence WHERE memory IN (SELECT value FROM json_each(?)))`,
 			)
 			.run(JSON.stringify(made), JSON.stringify(restored));
-		for (const rows of ["evidence WHERE memory", "memory_words WHERE rowid", "memories WHERE id"])
+		for (const rows of ["evidence WHERE memory", "apart WHERE memory", "memory_words WHERE rowid", "memories WHERE id"])
 			this.db.prepare(`DELETE FROM ${rows} IN (SELECT value FROM json_each(?))`).run(JSON.stringify(made));
 	}
 

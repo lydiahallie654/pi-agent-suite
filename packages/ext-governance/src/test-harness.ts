@@ -34,7 +34,11 @@ export async function open(home: string, model: FauxResponseStep[], extensions: 
 	models.setProvider(faux.provider);
 	const { provider, id: modelId } = faux.getModel();
 
-	const governance = createGovernance({ notify: options.notify ?? (async (request) => (append(home, "notified", request.key), true)) });
+	const governance = createGovernance({
+		home,
+		notify: options.notify ?? (async (request) => (append(home, "notified", request.key), true)),
+		restoreSchedules: async () => append(home, "restored", "schedules"),
+	});
 	const registry = createRegistry();
 	registry.install(createCodemodeExtension({ sandbox: new CodemodeSandbox({ memoryLimitBytes: 64 * 1024 * 1024 }) }));
 	for (const extension of extensions) registry.install(extension);

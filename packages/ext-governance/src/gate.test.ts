@@ -1,22 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { test as nodeTest, type TestContext } from "node:test";
 import { defineExtension, defineTool, hook, ToolTask } from "@earendil-works/pi-durable";
 import { externalTool } from "./index.ts";
+import { temporary, test } from "./test-case.ts";
 import { answers, append, calls, context, eventually, lines, open, sendTool, waiting } from "./test-harness.ts";
 
 const HOUR = 60 * 60 * 1000;
-
-/** A gate that breaks mostly leaves something waiting for good: that has to fail, not hang. */
-const test = (name: string, run: (t: TestContext) => Promise<void>) => nodeTest(name, { timeout: 20_000 }, run);
-
-function temporary(t: TestContext): string {
-	const home = mkdtempSync(join(tmpdir(), "governance-"));
-	t.after(() => rmSync(home, { recursive: true, force: true }));
-	return home;
-}
 
 const sending = (home: string) => defineExtension({ name: "sending", tools: [sendTool(home)] });
 

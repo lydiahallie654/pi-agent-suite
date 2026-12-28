@@ -23,9 +23,9 @@
 		{ "id": "P0-1", "phase": 0, "what": "搭建 L5 自动开发环境", "exits": ["E1"], "done": true },
 		{ "id": "P0-2", "phase": 0, "what": "审查 v2.0 方案，由 Victor 定稿", "exits": ["E2"], "owner": "Victor", "done": true },
 		{ "id": "P0-3", "phase": 0, "what": "定稿方案进仓库；照定稿改 exits，把 Phase 1 拆成任务", "exits": ["E2"], "needs": ["P0-2"], "done": true },
-		{ "id": "P1-1", "phase": 1, "what": "memory-core 存储：建 packages/memory-core；SQLite WAL + FTS5，记忆带来源证据，备份导出，库版本高于自身支持时拒绝打开", "exits": ["A1"] },
-		{ "id": "P1-2", "phase": 1, "what": "memory-core 捕获与学习：只从用户本人的消息提取需求与纠正；MemoryHost 接口（含 allow 询问与 usage 上报）、FailureCode 的取值、按模型顺序回退", "exits": ["A1"], "needs": ["P1-1"] },
-		{ "id": "P1-3", "phase": 1, "what": "memory-core 召回：主题相关性过滤，衰减排序，实体关联补全，explain() 溯源", "exits": ["A1"], "needs": ["P1-1"] },
+		{ "id": "P1-1", "phase": 1, "what": "memory-core 存储：建 packages/memory-core；SQLite WAL + FTS5，记忆带来源证据，备份导出，库版本高于自身支持时拒绝打开", "exits": ["A1"], "done": true },
+		{ "id": "P1-2", "phase": 1, "what": "memory-core 捕获与学习：只从用户本人的消息提取需求与纠正；MemoryHost 接口（含 allow 询问与 usage 上报）、FailureCode 的取值、按模型顺序回退", "exits": ["A1"], "needs": ["P1-1"], "done": true },
+		{ "id": "P1-3", "phase": 1, "what": "memory-core 召回：主题相关性过滤，衰减排序，实体关联补全，explain() 溯源", "exits": ["A1"], "needs": ["P1-1"], "done": true },
 		{ "id": "P1-4", "phase": 1, "what": "memory-core Dream：确定性去重，模型合并退役，每批一个事务并记录进度，中断后续跑不重复合并，preview/undo", "exits": ["A1", "A2"], "needs": ["P1-2"] },
 		{ "id": "P1-5", "phase": 1, "what": "memory-core Habits：由宿主计数，从跨会话的重复证据得出，随 Dream 更新", "exits": ["A1"], "needs": ["P1-4"] },
 		{ "id": "P1-6", "phase": 1, "what": "Phase 1 验收：A1 的端到端测试；A2 用真实子进程在合并途中 SIGKILL，重启后不用人触发就接着跑完；并照方案把 Phase 2 拆成任务，含没有单独出口的 Vault、SecretRedactor 与 `suite.dream` 崩溃后自动续跑", "exits": ["A1", "A2"], "needs": ["P1-3", "P1-5"] }

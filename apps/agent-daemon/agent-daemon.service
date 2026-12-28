@@ -1,0 +1,11 @@
+[Unit]
+Description=pi-agent-suite daemon
+
+[Service]
+ExecStart=/usr/bin/node %h/pi-agent-suite/apps/agent-daemon/src/main.ts
+EnvironmentFile=-%h/.pi-agent-suite/env
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

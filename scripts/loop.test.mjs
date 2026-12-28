@@ -103,6 +103,7 @@ test("measures come from the plan and merged PRs", () => {
 	const long = ids.map((id, index) => pr(`feat(${id}): x`, String(index + 1).padStart(2, "0"), 1)).concat(pr("fix(P1-1): x", "22", 1));
 	assert.deepEqual(measures(plan({ tasks: done(...ids) }), long, now).reworked, []);
 	assert.deepEqual(measures(plan({ tasks: done(...ids.slice(0, 20)) }), long, now).reworked, ["P1-1"]);
+	assert.deepEqual(measures(plan({ tasks: done(...ids) }), [...long, pr("docs(P1-1): last slice", "23", 1)], now).reworked, ["P1-1"]);
 
 	const open = { title: "feat(P1-4): x", html_url: "", created_at: "2026-01-09T00:00:00Z" };
 	assert.doesNotMatch(describeOpen(open, now), /misses/);

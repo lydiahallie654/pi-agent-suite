@@ -51,14 +51,15 @@ export type GovernanceOptions = {
 	 * timeout: until this settles, the call cannot be stopped.
 	 */
 	readonly notify: (request: ApprovalRequest) => Promise<boolean>;
-	/** Create the scheduled tasks that are missing; a freeze may have stopped some. */
+	/** Create the scheduled tasks that are missing. None that is there when this is called is still being stopped. */
 	readonly restoreSchedules: (harness: Harness, context: Context) => Promise<void>;
 };
 
 export type Governance = {
 	/**
 	 * Install it last: a later `beforeTool` hook could change arguments that a person has approved. It only guards the
-	 * conversations that select it, so select it wherever there is an external tool.
+	 * conversations that select it, so select it in every conversation that has tools: elsewhere, external tools run
+	 * without approval, and a freeze does not refuse new calls.
 	 */
 	readonly extension: Extension;
 	/** Call once after `Harness.open()`, before `resume()`: restores the schedules or, when frozen, does what `freeze()` does. */
@@ -128,18 +129,25 @@ export function createGovernance({ home, notify, restoreSchedules }: GovernanceO
 		return { cancelled: before.filter(({ taskId }) => !left.has(taskId)) };
 	};
 
+	const restore = async (harness: Harness, context: Context) => {
+		const stopping = (await harness.inspect(context)).tasks.filter(({ record }) => record.background && record.abortRequested);
+		await Promise.all(stopping.map(({ record }) => harness.waitForTask(record.id, context)));
+		// Frozen again meanwhile: the next thaw does it.
+		if (!killSwitch.on) await restoreSchedules(harness, context);
+	};
+
 	return {
 		extension,
 		start: async (harness, context) => {
 			if (killSwitch.on) return freeze(harness, context);
-			await restoreSchedules(harness, context);
+			await restore(harness, context);
 			return { cancelled: [] };
 		},
 		isFrozen: () => killSwitch.on,
 		freeze,
 		unfreeze: async (harness, context) => {
 			killSwitch.clear();
-			await restoreSchedules(harness, context);
+			await restore(harness, context);
 		},
 		pending,
 		decide: async (harness, { taskId, key, allow }, context) => (killSwitch.on ? "frozen" : harness.signal(taskId, Approval, key, { allow }, context)),
@@ -151,11 +159,11 @@ export function createGovernance({ home, notify, restoreSchedules }: GovernanceO
  * does. Unless the switch went off meanwhile: what runs then may run.
  */
 async function stopAll(harness: Harness, context: Context, killSwitch: KillSwitch): Promise<void> {
-	while (killSwitch.on) {
+	for (;;) {
 		const { tasks } = await harness.inspect(context);
 		const { conversations, background } = toStop(tasks.map(({ record }) => record), new Set(tasks.flatMap((task) => requestOf(task)?.taskId ?? [])));
-		if (conversations.size + background.size === 0) return;
 		const handles = await Promise.all(Array.from(conversations, (id) => harness.conversation(id, context)));
+		if (!killSwitch.on || conversations.size + background.size === 0) return;
 		// All at once: after a restart, the first abort sets everything going again that is not marked by then.
 		await Promise.all([
 			// Aborting a conversation leaves its background tasks running.
@@ -165,7 +173,7 @@ async function stopAll(harness: Harness, context: Context, killSwitch: KillSwitc
 			}),
 			...handles.map((conversation) => conversation!.abort(context)),
 		]);
-		// Should something not stop after all, this loop must not starve the process of the thaw.
+		// Should this ever leave something alive, the loop would seize the process: no thaw, and tests that hang, not fail.
 		await setImmediate();
 	}
 }

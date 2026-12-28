@@ -11,7 +11,7 @@ import type { Extension } from "@earendil-works/pi-durable";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { createGovernance, externalTool } from "./index.ts";
-import type { ApprovalRequest, Governance } from "./index.ts";
+import type { ApprovalRequest, Governance, GovernanceOptions } from "./index.ts";
 
 export { context };
 
@@ -27,7 +27,7 @@ export const answers = (seen: (text: string) => void = () => {}): FauxResponseSt
 
 export type Opened = { harness: Harness; governance: Governance; root: Awaited<ReturnType<Harness["root"]>>; go(requestId?: string): ReturnType<Awaited<ReturnType<Harness["root"]>>["submit"]> };
 
-export async function open(home: string, model: FauxResponseStep[], extensions: Extension[], options: { notify?: (request: ApprovalRequest) => Promise<boolean>; now?: () => number } = {}): Promise<Opened> {
+export async function open(home: string, model: FauxResponseStep[], extensions: Extension[], options: Partial<GovernanceOptions> & { now?: () => number } = {}): Promise<Opened> {
 	const faux = fauxProvider();
 	faux.setResponses(model);
 	const models = createModels();
@@ -37,7 +37,7 @@ export async function open(home: string, model: FauxResponseStep[], extensions: 
 	const governance = createGovernance({
 		home,
 		notify: options.notify ?? (async (request) => (append(home, "notified", request.key), true)),
-		restoreSchedules: async () => append(home, "restored", "schedules"),
+		restoreSchedules: options.restoreSchedules ?? (async () => append(home, "restored", "schedules")),
 	});
 	const registry = createRegistry();
 	registry.install(createCodemodeExtension({ sandbox: new CodemodeSandbox({ memoryLimitBytes: 64 * 1024 * 1024 }) }));

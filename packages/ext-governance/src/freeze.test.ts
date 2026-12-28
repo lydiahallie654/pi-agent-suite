@@ -17,8 +17,10 @@ const never: FauxResponseStep = (_request, options) => new Promise((_resolve, re
 
 const HOUR = 60 * 60 * 1000;
 
-/** A background task: `work` runs until it is stopped, `schedule` sleeps until tomorrow, `delegate` waits for a `work` of its own. */
-const Background = defineTask<{ what: "work" | "schedule" | "delegate" }, { phase: "run" }, null>({
+type Work = "work" | "schedule";
+
+/** A background task: `work` runs until it is stopped, `schedule` sleeps until tomorrow. With an `own`, it waits for that. */
+const Background = defineTask<{ what?: Work; own?: Work }, { phase: "run" }, null>({
 	name: "test.background",
 	version: 1,
 	initial: () => ({ phase: "run" }),
@@ -27,7 +29,7 @@ const Background = defineTask<{ what: "work" | "schedule" | "delegate" }, { phas
 			if (task.input.what === "schedule") return runtime.sleepUntil(runtime.now() + 24 * HOUR, { phase: "run" }, ctx);
 			if (task.input.what === "work") return stopped(runtime.signal);
 			await runtime.commit(async (tx) => {
-				const on = await tx.createTask(Background, { what: "work" as const }, { ownership: { kind: "task", taskId: task.id } });
+				const on = await tx.createTask(Background, { what: task.input.own! }, { ownership: { kind: "task", taskId: task.id } });
 				return { status: "waiting", on: [on], policy: "allSettled", checkpoint: { phase: "run" } };
 			}, ctx);
 		},
@@ -99,10 +101,11 @@ test("a freeze stops what runs, and keeps the calls that only wait for approval"
 	await inState(generating.id, "pi.generation", "running");
 	const retrying = await more();
 	await inState(retrying.id, "pi.generation", "sleeping");
-	const [work, schedule, delegate] = await root.commit(async (tx) => Promise.all((["work", "schedule", "delegate"] as const).map((what) => tx.createTask(Background, { what }, { ownership: { kind: "conversation" }, background: true }))), context);
+	const inputs = [{ what: "work" }, { what: "schedule" }, { own: "work" }, { own: "schedule" }] as const;
+	const [work, schedule, delegate, plan] = await root.commit(async (tx) => Promise.all(inputs.map((input) => tx.createTask(Background, input, { ownership: { kind: "conversation" }, background: true }))), context);
 	const now = async () => (await states()).filter(({ kind }) => kind === "test.background").map(({ id, owner, status }) => [owner ?? id, status]);
-	await eventually(async () => (await now()).filter(([, status]) => status !== "pending").length === 4 || undefined);
-	assert.deepEqual(await now(), [[work, "running"], [schedule, "sleeping"], [delegate, "waiting"], [delegate, "running"]]);
+	await eventually(async () => (await now()).filter(([, status]) => status !== "pending").length === 6 || undefined);
+	assert.deepEqual(new Set(await now()), new Set([[work, "running"], [schedule, "sleeping"], [delegate, "waiting"], [delegate, "running"], [plan, "waiting"], [plan, "sleeping"]]));
 
 	const { cancelled } = await governance.freeze(harness, context);
 	assert.deepEqual(cancelled.map(({ preview }) => preview), ["Send a message to ann"]);
@@ -110,7 +113,7 @@ test("a freeze stops what runs, and keeps the calls that only wait for approval"
 	assert.deepEqual(lines(home, "work"), ["started", "stopped"]);
 	const left = await states();
 	for (const { id } of [working, generating, retrying]) assert.equal(left.some(({ conversationId }) => conversationId === id), false);
-	assert.deepEqual(await now(), [[schedule, "sleeping"]]);
+	assert.deepEqual(await now(), [[schedule, "sleeping"], [plan, "waiting"], [plan, "sleeping"]]);
 	assert.deepEqual(await governance.pending(harness, context), [bob]);
 
 	// Nothing new runs, whatever its level, and an approval has to wait for the thaw.
@@ -163,6 +166,23 @@ test("a freeze keeps a call that the user is just being told of", async (t) => {
 	await harness.close(context);
 });
 
+test("a freeze cancels a script whose call the user is just being told of, and says so", async (t) => {
+	const home = temporary(t);
+	const told: ApprovalRequest[] = [];
+	let arrive = () => {};
+	const notify = (request: ApprovalRequest) => (told.push(request), new Promise<boolean>((resolve) => (arrive = () => resolve(true))));
+	const opened = await open(home, [calls("codemode", { code: `await tools.send({ to: "bob" });` })], extensions(home), { notify });
+	const { harness, governance } = opened;
+	await opened.go();
+	await eventually(() => told[0]);
+	const freezing = governance.freeze(harness, context);
+	await eventually(async () => (await harness.inspect(context)).tasks.every(({ record }) => record.abortRequested) || undefined);
+	arrive();
+	assert.deepEqual(await freezing, { cancelled: told });
+	assert.deepEqual((await harness.inspect(context)).tasks, []);
+	await harness.close(context);
+});
+
 test("a freeze also stops what the stopping itself starts", async (t) => {
 	const home = temporary(t);
 	const { harness, governance, root } = await open(home, [calls("work", {}), never], extensions(home));
@@ -174,6 +194,24 @@ test("a freeze also stops what the stopping itself starts", async (t) => {
 	await governance.freeze(harness, context);
 	await new Promise((resolve) => setTimeout(resolve, 200));
 	assert.deepEqual((await harness.inspect(context)).tasks.map(({ record }) => record.kind), []);
+	await harness.close(context);
+});
+
+test("a freeze keeps the call of a conversation that delegated work reports to", async (t) => {
+	const home = temporary(t);
+	const opened = await open(home, [calls("send", { to: "bob" }), calls("work", {})], extensions(home));
+	const { harness, governance, root } = opened;
+	await opened.go();
+	const bob = await waiting(opened);
+	const child = await harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: (await root.agent(context)).model! } }, context);
+	const reporter = await root.commit((tx) => tx.createTask(Reporter, { to: root.id }, { ownership: { kind: "conversation" }, background: true }), context);
+	await child.submit({ type: "input", content: "go", notify: { taskId: reporter, key: "ended" } }, context);
+	await eventually(() => lines(home, "work")[0]);
+
+	assert.deepEqual(await governance.freeze(harness, context), { cancelled: [] });
+	await new Promise((resolve) => setTimeout(resolve, 200));
+	assert.deepEqual(await governance.pending(harness, context), [bob]);
+	assert.deepEqual((await harness.inspect(context)).tasks.map(({ record }) => [record.kind, record.state.status]).sort(), [["pi.generation", "waiting"], ["pi.tool", "sleeping"]]);
 	await harness.close(context);
 });
 
@@ -294,6 +332,87 @@ test("a call that waits for approval outlives a restart while frozen, and can be
 	await (await after.go()).wait(context);
 	assert.deepEqual(lines(home, "sent"), ["bob"]);
 	assert.deepEqual(lines(home, "notified"), [bob.key]);
+	await harness.close(context);
+});
+
+/** A schedule at work, and a host that puts it back where it finds none, as `restoreSchedules` is meant to be used. */
+async function scheduled(home: string, slowness = 0) {
+	const opened = await open(home, [], extensions(home), {
+		restoreSchedules: async (harness) => {
+			await new Promise((resolve) => setTimeout(resolve, slowness));
+			const live = (await harness.inspect(context)).tasks.some(({ record }) => record.kind === "test.background");
+			if (!live) await (await harness.root(context)).commit((tx) => tx.createTask(Background, { what: "work" }, { ownership: { kind: "conversation" }, background: true }), context);
+		},
+	});
+	const schedules = async () => (await opened.harness.inspect(context)).tasks.map(({ record }) => ({ id: record.id, stopping: record.abortRequested, status: record.state.status }));
+	const start = async () => {
+		await opened.governance.start(opened.harness, context);
+		opened.harness.resume();
+	};
+	const running = () => eventually(async () => (await schedules()).find(({ status, stopping }) => status === "running" && !stopping));
+	return { ...opened, start, schedules, running };
+}
+
+test("a thaw brings back a schedule that was still stopping", async (t) => {
+	const home = temporary(t);
+	const { harness, governance, start, schedules, running } = await scheduled(home);
+	await start();
+	const { id } = await running();
+	const freezing = governance.freeze(harness, context);
+	await eventually(async () => (await schedules()).some(({ stopping }) => stopping) || undefined);
+	await governance.unfreeze(harness, context);
+	await freezing;
+	assert.notEqual((await running()).id, id);
+	await harness.close(context);
+});
+
+test("a thaw that is overtaken by the next freeze leaves the schedules to the next thaw", async (t) => {
+	const home = temporary(t);
+	const { harness, governance, start, schedules, running } = await scheduled(home, 100);
+	await start();
+	await running();
+	const freezing = governance.freeze(harness, context);
+	await eventually(async () => (await schedules()).some(({ stopping }) => stopping) || undefined);
+	const thawing = governance.unfreeze(harness, context);
+	await Promise.all([governance.freeze(harness, context), freezing, thawing]);
+	await new Promise((resolve) => setTimeout(resolve, 200));
+	assert.deepEqual(await schedules(), []);
+	await governance.unfreeze(harness, context);
+	await running();
+	await harness.close(context);
+});
+
+test("a start brings back a schedule that was still stopping when the process ended", async (t) => {
+	const home = temporary(t);
+	const before = await scheduled(home);
+	await before.start();
+	const { id } = await before.running();
+	await before.harness.abortTask(id, context);
+	await before.harness.close(context);
+
+	const { harness, start, running } = await scheduled(home);
+	await start();
+	assert.notEqual((await running()).id, id);
+	await harness.close(context);
+});
+
+test("a thaw before the freeze has stopped anything leaves everything running", async (t) => {
+	const home = temporary(t);
+	const { harness, governance, start, schedules, running } = await scheduled(home);
+	await start();
+	const before = await running();
+	const conversation = await harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: (await (await harness.root(context)).agent(context)).model! } }, context);
+	await conversation.commit((tx) => tx.createTask(Background, { what: "work" }, { ownership: { kind: "conversation" } }), context);
+	await eventually(async () => (await schedules()).filter(({ status }) => status === "running").length === 2 || undefined);
+	// The freeze reads the conversation, and the thaw comes meanwhile.
+	const read = harness.conversation.bind(harness);
+	harness.conversation = async (...args) => {
+		await governance.unfreeze(harness, context);
+		return read(...args);
+	};
+	await governance.freeze(harness, context);
+	assert.deepEqual((await schedules()).map(({ status, stopping }) => [status, stopping]), [["running", false], ["running", false]]);
+	assert.equal((await schedules())[0]!.id, before.id);
 	await harness.close(context);
 });
 

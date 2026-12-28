@@ -64,6 +64,7 @@ test("what says the same to the letter becomes one memory with all the evidence,
 	const [memory] = store.search("包管理器", 1);
 	assert.deepEqual(explain(store, memory!.id)!.evidence.map(({ session }) => session), ["s1", "s3"]);
 	assert.deepEqual(memory!.terms, ["pnpm", "包管理器"]);
+	assert.equal(await dream(store, model, never), undefined, "what is like no other is not looked at again either");
 });
 
 test("related memories are merged or retired as the model says, unrelated ones are not shown", async (t) => {
@@ -108,10 +109,17 @@ test("operations that do not hold are left out, and the others are carried out",
 		{ ...merged, merge: [a] },
 		{ ...merged, merge: [a, 99] },
 		{ ...merged, merge: [a, b], content: "" },
+		{ ...merged, merge: [a, b], kind: "order" },
+		{ ...merged, merge: [a, a] },
+		{ ...merged, merge: [] },
+		{ ...merged, merge: a },
+		{ retire: [a], by: b },
+		{},
+		null, // not counted
 		{ ...merged, merge: [a, b] },
 		{ ...merged, merge: [b, c] }, // b is gone by now
 	]), never);
-	assert.deepEqual([result?.merged, result?.retired, result?.dropped], [1, 0, 9]);
+	assert.deepEqual([result?.merged, result?.retired, result?.dropped], [1, 0, 15]);
 	assert.deepEqual(active(store), ["提交信息带 issue 号", "女儿周三上钢琴课", "部署用 Docker", "部署用 docker compose", "提交信息写英文，用一句话"]);
 });
 
@@ -280,6 +288,7 @@ test("a Dream that was cut off goes on as the same Dream, without asking about t
 	await assert.rejects(dream(store, model, never), /socket hang up/);
 	assert.equal(active(store).length, 1 + 40, "the first batch, 20 pairs, is settled");
 	assert.ok(!store.untidied().some(({ id }) => id === lone), "one like no other is not looked at with every batch");
+	await assert.rejects(dream(store, model, AbortSignal.abort()), { name: "AbortError" });
 	const held = await dream(store, host(() => [], () => false), never);
 	assert.deepEqual([held?.id, held?.finished], [1, false]);
 

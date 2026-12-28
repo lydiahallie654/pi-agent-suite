@@ -1,0 +1,76 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { checkPlan, checkTitle, gate, nextTasks, verdict } from "./loop.mjs";
+
+const plan = (change = {}) => ({
+	phase: 1,
+	exits: [
+		{ id: "A1", phase: 1, what: "" },
+		{ id: "A2", phase: 2, what: "" },
+	],
+	tasks: [
+		{ id: "P1-1", phase: 1, exits: ["A1"], done: true },
+		{ id: "P1-2", phase: 1, exits: ["A1"], needs: ["P1-1"] },
+		{ id: "P1-3", phase: 1, exits: ["A1"], needs: ["P1-2"] },
+		{ id: "P1-4", phase: 1, exits: ["A1"], owner: "Victor" },
+	],
+	...change,
+});
+const errors = (change) => checkPlan(plan(change), (path) => path === "real.test.ts").join("\n");
+
+test("check accepts a consistent plan; later phases need no tasks yet", () => {
+	assert.equal(errors(), "");
+});
+
+test("check catches promises nobody keeps", () => {
+	assert.match(errors({ phase: 2 }), /A1: phase 1 is over/);
+	assert.match(errors({ phase: 2 }), /A2: no task brings it about/);
+	assert.match(errors({ tasks: [{ id: "P1-1", phase: 1, exits: ["A1"], done: true }] }), /A1: every task is done but it is not met/);
+	assert.match(errors({ exits: [{ id: "A1", phase: 1, met: ["gone.test.ts"] }] }), /evidence gone.test.ts does not exist/);
+	assert.match(errors({ exits: [{ id: "A1", phase: 1, met: [] }] }), /met without evidence/);
+	assert.equal(errors({ exits: [{ id: "A1", phase: 1, met: ["real.test.ts"] }] }), "");
+});
+
+test("check catches broken references", () => {
+	const tasks = (...list) => ({ tasks: list.map((task) => ({ phase: 1, exits: ["A1"], ...task })) });
+	assert.match(errors(tasks({ id: "P1-1" }, { id: "P1-1" })), /duplicate task id/);
+	assert.match(errors(tasks({ id: "P1-1", needs: ["P1-9"] })), /unknown task P1-9/);
+	assert.match(errors(tasks({ id: "P1-1", exits: ["X"] })), /unknown exit X/);
+	assert.match(errors(tasks({ id: "P1-1", needs: ["P1-2"] }, { id: "P1-2", needs: ["P1-1"] })), /cycle/);
+	assert.match(errors(tasks({ id: "P1-1", needs: ["P1-2"], done: true }, { id: "P1-2" })), /done before P1-2/);
+});
+
+test("next offers only unblocked, unclaimed work", () => {
+	const ids = (list) => list.map((task) => task.id);
+	const free = nextTasks(plan(), []);
+	assert.deepEqual([ids(free.ready), ids(free.human), ids(free.blocked)], [["P1-2"], ["P1-4"], ["P1-3"]]);
+	assert.deepEqual(ids(nextTasks(plan(), ["feat(P1-2): x"]).ready), []);
+	assert.deepEqual(ids(nextTasks(plan(), ["docs: mention P1-2"]).ready), ["P1-2"]);
+});
+
+test("a title that changes behaviour claims a known task", () => {
+	assert.deepEqual(checkTitle("feat(P1-2): x", plan()), []);
+	assert.deepEqual(checkTitle("docs: x", plan()), []);
+	assert.match(checkTitle("feat: x", plan())[0], /must claim a task/);
+	assert.match(checkTitle("feat(P1-9): x", plan())[0], /not in/);
+	assert.match(checkTitle("update stuff", plan())[0], /Conventional/);
+});
+
+test("gate passes only a reviewed, green, current head", () => {
+	const sha = "a".repeat(40);
+	const say = (body, author_association = "OWNER") => ({ body, author_association });
+	const ok = {
+		pr: { state: "open", draft: false, base: { ref: "main" }, head: { sha } },
+		checks: [{ name: "check", conclusion: "success" }],
+		behind: 0,
+		comments: [say(`fine\nREVIEW pass ${sha}`)],
+	};
+	assert.deepEqual(gate(ok), []);
+	assert.match(gate({ ...ok, checks: [] })[0], /no CI/);
+	assert.match(gate({ ...ok, checks: [{ name: "check", status: "in_progress", conclusion: null }] })[0], /in_progress/);
+	assert.match(gate({ ...ok, behind: 2 })[0], /behind/);
+	assert.match(gate({ ...ok, pr: { ...ok.pr, draft: true } })[0], /draft/);
+	assert.match(gate({ ...ok, comments: [say(`REVIEW pass ${"b".repeat(40)}`)] })[0], /no review verdict/);
+	assert.match(gate({ ...ok, comments: [say(`REVIEW pass ${sha}`, "NONE")] })[0], /no review verdict/);
+	assert.equal(verdict([say(`REVIEW pass ${sha}`), say(`REVIEW fail ${sha}`)], sha), "fail");
+});

@@ -32,10 +32,11 @@
 		{ "id": "P2-1", "phase": 1, "what": "ext-governance 分级与休眠审批：建 packages/ext-governance；L0/L1 放行，L2/L3 休眠等审批，以参数摘要为 key，重启不重复推送、不改截止时间，推送失败照常休眠；真实子进程 SIGKILL 测审批恢复（含 Code Mode 脚本）与外部操作发出后崩溃", "exits": ["A3", "A5"], "done": true },
 		{ "id": "P2-2", "phase": 1, "what": "ext-governance 急停：FREEZE 先落盘；中止运行中的工具、生成与 background 任务，只在等审批的会话不中止；解冻与启动时补建缺失的定时任务", "exits": ["A6"], "needs": ["P2-1"] },
 		{ "id": "P2-3", "phase": 1, "what": "ext-governance Vault 与 SecretRedactor：模型只见凭据句柄，执行边界才解密，工具输出兜底扫除明文；用第一个 L2/L3 工具（发邮件）打通，测试连本地假 SMTP", "exits": ["A7"], "needs": ["P2-1"] },
-		{ "id": "P2-4", "phase": 1, "what": "agent-daemon 骨架：建 apps/agent-daemon；Harness + Node SQLite，读 suite.yaml，重启后续跑，扩展可裁剪且 ext-governance 最后安装；systemd 只交付 unit 文件，不做安装", "exits": ["A7"] },
-		{ "id": "P2-5", "phase": 1, "what": "agent-daemon 网页工具与会话工具集：搜索和读网页（Pi Durable 只自带 read、write、edit、bash），测试连本地假服务；委派调研的子会话只带网页工具，由休眠等待的 background 任务持有，调研期间不卡住主会话", "exits": ["A7"], "needs": ["P2-4"] },
+		{ "id": "P2-4", "phase": 1, "what": "agent-daemon 骨架：建 apps/agent-daemon；Harness + Node SQLite，读 suite.yaml，重启后续跑；systemd 只交付 unit 文件，不做安装", "exits": ["A7"], "done": true },
+		{ "id": "P2-5", "phase": 1, "what": "agent-daemon 网页工具与会话工具集：搜索和读网页（Pi Durable 只自带 read、write、edit、bash），测试连本地假服务；委派调研的子会话只带网页工具，由休眠等待的 background 任务持有，调研期间不卡住主会话", "exits": ["A7"], "needs": ["P2-4"], "done": true },
+		{ "id": "P2-9", "phase": 1, "what": "agent-daemon 装载 ext-governance：suite.yaml 可裁剪扩展，ext-governance 最后安装，经它的 start() 启动；调研子会话的调用同样过它；待批通知先写日志；suite.yaml 配了邮箱才有 send_mail", "exits": ["A7"], "needs": ["P2-2", "P2-3", "P2-5"] },
 		{ "id": "P2-6", "phase": 2, "what": "ext-memory 捕获与注入：建 packages/ext-memory；只捕获用户本人的消息；实现 MemoryHost，急停时 allow 返回 false；Habits 做成 Section，召回附在消息末尾并把缓存断点移到它之前，断点单独测，因为 A8 管不到它；memory_recall 与 memory_explain", "exits": ["A8"], "needs": ["P1-6"] },
 		{ "id": "P2-7", "phase": 2, "what": "ext-memory 定时 Dream：suite.dream 每日空闲时自动跑，SIGKILL 后重启自动续跑且不重复合并，记录 lastDreamRunId", "exits": ["A8"], "needs": ["P2-6"] },
-		{ "id": "P2-8", "phase": 2, "what": "agent-daemon 阶段验收：在装齐扩展的常驻进程上跑通 A3、A5、A6、A7、A8；照方案把 Phase 3 拆成任务（规划线程做），含没有单独出口的 Web FREEZE 按钮", "exits": ["A3", "A5", "A6", "A7", "A8"], "needs": ["P2-2", "P2-3", "P2-5", "P2-7"] }
+		{ "id": "P2-8", "phase": 2, "what": "agent-daemon 阶段验收：在装齐扩展的常驻进程上跑通 A3、A5、A6、A7、A8；照方案把 Phase 3 拆成任务（规划线程做），含没有单独出口的 Web FREEZE 按钮", "exits": ["A3", "A5", "A6", "A7", "A8"], "needs": ["P2-7", "P2-9"] }
 	]
 }

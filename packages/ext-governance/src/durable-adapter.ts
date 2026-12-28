@@ -46,7 +46,7 @@ export type GovernanceOptions = {
 	readonly home: string;
 	/**
 	 * Tell the user that a call waits. False or a throw: it waits all the same, and the next wake tells again. Set a
-	 * timeout: until this settles, the call is not in `pending()` and cannot be stopped.
+	 * timeout: until this settles, the call cannot be stopped.
 	 */
 	readonly notify: (request: ApprovalRequest) => Promise<boolean>;
 	/** Create the scheduled tasks that are missing; a freeze may have stopped some. */
@@ -150,7 +150,8 @@ export function createGovernance({ home, notify, restoreSchedules }: GovernanceO
  */
 async function stopAll(harness: Harness, context: Context, killSwitch: KillSwitch): Promise<void> {
 	while (killSwitch.on) {
-		const { conversations, background } = toStop((await harness.inspect(context)).tasks.map(({ record }) => record), Approval.name);
+		const { tasks } = await harness.inspect(context);
+		const { conversations, background } = toStop(tasks.map(({ record }) => record), new Set(tasks.flatMap((task) => requestOf(task)?.taskId ?? [])));
 		if (conversations.size + background.size === 0) return;
 		await Promise.all([
 			...Array.from(conversations, async (id) => (await harness.conversation(id, context))!.abort(context)),
@@ -170,12 +171,17 @@ type Question = Pick<ApprovalRequest, "tool" | "level" | "preview" | "until">;
 
 const wait = (key: string, { until }: Question) => ({ sleep: { signals: [Approval.key(key)], until } });
 
-const questionMemo = (key: string) => `approval.question.${key}`;
+const QUESTION = "approval.question.";
+const questionMemo = (key: string) => `${QUESTION}${key}`;
 
+/**
+ * The question that a call has open: the last one it asked, unless that has its answer. Not whether the task sleeps, as
+ * it does not while `notify` runs, nor while a restart runs its hooks again.
+ */
 function requestOf({ record }: TaskInspection): ApprovalRequest | undefined {
-	if (record.state.status !== "sleeping") return undefined;
-	const { signals, until } = record.state;
-	const key = signals?.find(({ signal }) => signal === Approval.name)?.key;
-	if (key === undefined) return undefined;
-	return { taskId: record.id, key, conversationId: record.conversationId, ...(record.memos![questionMemo(key)] as Question), until: until! };
+	const memos = record.memos ?? {};
+	const key = Object.keys(memos).findLast((name) => name.startsWith(QUESTION))?.slice(QUESTION.length);
+	// Where Pi Durable keeps a delivered signal, from the delivery on.
+	if (key === undefined || `pi.signal.${Approval.name}/${key}` in memos) return undefined;
+	return { taskId: record.id, key, conversationId: record.conversationId, ...(memos[questionMemo(key)] as Question) };
 }

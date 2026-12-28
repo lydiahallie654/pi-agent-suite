@@ -30,30 +30,30 @@ type LiveTask<Id, Conversation> = {
 	readonly conversationId: Conversation;
 	readonly owner?: Id;
 	readonly background: boolean;
-	readonly state: { readonly status: string; readonly signals?: readonly { readonly signal: string }[] };
+	readonly state: { readonly status: string };
 };
 
 /**
- * The conversations and background tasks with something running, queued, or about to retry. A conversation that only
- * waits for `approval`s is not among them, since stopping it would throw them away. Nor is a background task that sleeps
- * until its next time: it looks at the switch when it wakes.
+ * The conversations and background tasks with something running, queued, or about to retry. A conversation in which only
+ * the calls of `asking` are left, which wait for a person, is not among them, since stopping it would throw them away.
  */
-export function toStop<Id, Conversation>(tasks: readonly LiveTask<Id, Conversation>[], approval: string) {
+export function toStop<Id, Conversation>(tasks: readonly LiveTask<Id, Conversation>[], asking: ReadonlySet<Id>) {
 	const byId = new Map(tasks.map((task) => [task.id, task]));
 	const conversations = new Set<Conversation>();
 	const background = new Set<Id>();
 	for (const task of tasks) {
 		let top = task;
 		while (top.owner !== undefined && byId.has(top.owner)) top = byId.get(top.owner)!;
-		if (isStill(task, top.background, approval)) continue;
+		if (asking.has(task.id) || isStill(task, top.background)) continue;
 		if (top.background) background.add(top.id);
 		else conversations.add(top.conversationId);
 	}
 	return { conversations, background };
 }
 
-function isStill({ kind, state }: LiveTask<unknown, unknown>, background: boolean, approval: string): boolean {
+function isStill({ kind, state }: LiveTask<unknown, unknown>, background: boolean): boolean {
 	if (state.status !== "sleeping") return state.status === "waiting";
-	// The clock of a code mode script with a time limit, beside the approval that the script waits for.
-	return background || kind === "pi.codemode.deadline" || state.signals?.some(({ signal }) => signal === approval) === true;
+	// Pi's own tasks sleep before a retry, except the clock of a code mode script with a time limit. The suite's background
+	// tasks sleep until their next time, and look at the switch when they wake.
+	return kind.startsWith("pi.") ? kind === "pi.codemode.deadline" : background;
 }

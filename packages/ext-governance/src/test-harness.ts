@@ -50,7 +50,7 @@ export async function open(home: string, model: FauxResponseStep[], extensions: 
 }
 
 /** Sends a message out: here, a line in a file. */
-export const sendTool = (home: string, { then = async () => {}, callers = ["model", "tools"], level = "L3" }: { then?: () => Promise<void>; callers?: ("model" | "tools")[]; level?: "L2" | "L3" } = {}) =>
+export const sendTool = (home: string, { then = async () => {}, callers = ["model", "tools"], level = "L3" }: { then?: (stopped: AbortSignal) => Promise<void>; callers?: ("model" | "tools")[]; level?: "L2" | "L3" } = {}) =>
 	externalTool({
 		callers,
 		name: "send",
@@ -58,9 +58,9 @@ export const sendTool = (home: string, { then = async () => {}, callers = ["mode
 		level,
 		preview: ({ to }: { to: string }) => `Send a message to ${to}`,
 		parameters: { type: "object", properties: { to: { type: "string" } }, required: ["to"] },
-		execute: async ({ to }: { to: string }) => {
+		execute: async ({ to }: { to: string }, _api, { abortSignal }) => {
 			append(home, "sent", to);
-			await then();
+			await then(abortSignal!);
 			return { output: [{ type: "text", text: `sent to ${to}` }] };
 		},
 	});

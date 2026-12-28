@@ -39,6 +39,8 @@ const LIVED: Record<string, [content: string, ...terms: string[]]> = {
 	fish: ["金鱼叫点点", "金鱼", "点点"],
 	pm: ["我们的 PM 是小李", "PM", "产品经理", "product manager"],
 	ca: ["内网 CA 的根证书在保险柜", "CA", "根证书", "root certificate"],
+	ai: ["AI 助手的预算每月 50 美元", "AI", "预算", "budget"],
+	sha: ["发布包都要核对 SHA", "SHA", "校验", "checksum"],
 	stripe: ["计费走 Stripe API", "计费", "billing", "Stripe"],
 	pill: ["每天早上八点要吃降压药", "药", "medicine", "降压药"],
 	news: ["每天早上 8 点推送科技新闻摘要", "新闻", "news", "摘要"],
@@ -107,7 +109,7 @@ test("a request that names nothing on record recalls nothing, whatever everyday 
 	const requests = `继续|好的，谢谢|?|不要这样写|先不要动|不要紧|我的天|这是我的问题吗|都要|每次都这样|用不用重启|没了|什么时候|该走了|换个说法|再短一点|那就算了|你能做什么
 		今天天气怎么样|帮我看看这个有什么问题|把这首诗翻译成法语|12 月 28 日提醒我开会|6月1日有空吗|60 岁能买什么保险|下午三点半叫我|明天天气如何|上周报销到账了吗|今晚吃什么|1+1 等于几|二楼的灯坏了，这个问题怎么反映
 		run it|running it again|is it still running?|it keeps failing|makes sense|it works now|who called?|before that, run it|write a new script to rename files|create a new project for the landing page
-		what time is it in Tokyo|Write a haiku about autumn leaves|I'll do it later|we've always done 5 of those|that's not what I meant|make it shorter|looks good, thanks!|set up a home assistant|remind me to call mom at 5 pm|take care of it|I can't, he won't|推送 new 分支`;
+		what time is it in Tokyo|Write a haiku about autumn leaves|I'll do it later|we've always done 5 of those|that's not what I meant|make it shorter|looks good, thanks!|set up a home assistant|remind me to call mom at 5 pm|take care of it|I can't, he won't|that ain't right, we shan't|推送 new 分支`;
 	for (const request of requests.split(/\||\n\t*/u)) assert.equal(names(request), "", request);
 	assert.equal(names(`${"x ".repeat(5_000)}NAS${" x".repeat(5_000)}`), "", "the middle of a long paste");
 	assert.deepEqual(empty(t).ask("路由器"), []);

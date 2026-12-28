@@ -18,11 +18,11 @@ export function words(text: string): string[] {
 const SEGMENTER = new Intl.Segmenter("zh", { granularity: "word" });
 
 /**
- * Without what English writes at the end of a word: the 's of "what's", the n't of "don't", the s of "PRs". "can't" and
- * the "pm" of "5 pm" go whole, or they would say CA, a certificate authority, and PM, a product manager.
+ * Without what English writes at the end of a word: the 's of "what's", the n't of "don't", the s of "PRs". "can't",
+ * "ain't" and the "pm" of "5 pm" go whole, or they would say CA, a certificate authority, AI, and PM, a product manager.
  */
 const bare = (text: string) =>
-	text.normalize("NFKC").replaceAll("’", "'").replace(/\b(?:ca|wo)n't\b|n't\b|(?<=\d ?)[ap]m\b|'(?:s|m|d|ll|re|ve)\b/giu, " ").replace(/(?<=\b[A-Z]{2,})s\b/gu, "");
+	text.normalize("NFKC").replaceAll("’", "'").replace(/\b(?:ai|ca|sha|wo)n't\b|n't\b|(?<=\d ?)[ap]m\b|'(?:s|m|d|ll|re|ve)\b/giu, " ").replace(/(?<=\b[A-Z]{2,})s\b/gu, "");
 
 /** The words of a text as they stand, Chinese as the dictionary divides it. */
 const tokens = (text: string) => [...SEGMENTER.segment(bare(text))].flatMap(({ segment }) => (CJK.test(segment) ? segment.toLowerCase() : words(segment)));

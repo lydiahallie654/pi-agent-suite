@@ -44,11 +44,12 @@ test("learns what the user said, with their words as evidence, and asks about a 
 	const [id] = say(store, "s1", "帮我装下依赖。以后都用 pnpm，别用 yarn");
 	const model = host((input) => {
 		assert.deepEqual(input.messages, [{ id, date: "2026-12-28", text: "帮我装下依赖。以后都用 pnpm，别用 yarn" }]);
-		return "```json\n" + JSON.stringify({ memories: [{ message: id, quote: "以后都用 pnpm，别用 yarn", kind: "preference", content: "装依赖用 pnpm，不用 yarn", terms: ["package manager"], replaces: null }] }) + "\n```";
+		return "```json\n" + JSON.stringify({ memories: [{ message: id, quote: "以后都用 pnpm，别用 yarn", kind: "preference", content: "装依赖用 pnpm，不用 yarn", terms: ["package manager", 5433], replaces: null }] }) + "\n```";
 	});
 	assert.deepEqual(await learn(store, model, never), { messages: 1, added: 1, replaced: 0, confirmed: 0, dropped: 0, usage: [usage] });
 	const [memory] = store.search("package manager", 5);
 	assert.equal(memory?.content, "装依赖用 pnpm，不用 yarn");
+	assert.deepEqual(memory.terms, ["package manager"]);
 	assert.deepEqual(store.evidence(memory!.id).map(({ message, quote }) => ({ message, quote })), [{ message: id, quote: "以后都用 pnpm，别用 yarn" }]);
 
 	assert.equal((await learn(store, model, never)).messages, 0);
@@ -69,6 +70,7 @@ test("a correction replaces what it corrects, though it shares no word with it",
 	say(store, "s1", "谢谢");
 	await learn(store, host((input) => {
 		assert.deepEqual(input.records.map((record) => record.content), ["部署一律用 podman"]);
+		assert.deepEqual(input.earlier.map((message) => message.id), [first, second]);
 		return [];
 	}), never);
 });

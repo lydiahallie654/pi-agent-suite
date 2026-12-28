@@ -183,6 +183,25 @@ test("no call is made that the host does not allow, and what is left waits", asy
 	assert.equal((await learn(store, model, never)).messages, 1);
 });
 
+test("every message of a backlog is shown the records it is about", async (t) => {
+	const store = empty(t);
+	const [message] = say(store, "s1", "before");
+	const add = (content: string, ...terms: string[]) => store.add({ kind: "fact", content, terms, evidence: [{ message: message!, quote: "before" }] });
+	const people = Array.from({ length: 40 }, (_, i) => `person${i}`);
+	for (const person of people) for (let i = 0; i < 8; i++) add(`${person} looks after module ${i}`);
+	const cat = add("猫吃渴望牌的粮", "猫");
+	store.learned([message!]);
+	say(store, "s2", ...people.map((person) => `${person} is on leave`), "对了，猫现在改吃皇家了");
+	let read = 0;
+	await learn(store, host((input) => {
+		assert.ok(input.records.length <= 32);
+		for (const { text } of input.messages) assert.ok(input.records.some((record) => (text.includes("猫") ? record.id === cat : record.content.startsWith(text.split(" ")[0]!))), text);
+		read += input.messages.length;
+		return [];
+	}), never);
+	assert.equal(read, 41);
+});
+
 test("a message no reply can be read for is passed over in the end, not asked about forever", async (t) => {
 	const store = empty(t);
 	say(store, "s1", "poison");

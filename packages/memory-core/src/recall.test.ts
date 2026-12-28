@@ -19,74 +19,99 @@ function empty(t: TestContext) {
 	return { store, add, ask };
 }
 
-/** A store like one a few weeks old. */
+/** What a user may have said in a few weeks, each with the terms a model would give it. */
+const LIVED: Record<string, [content: string, ...terms: string[]]> = {
+	pnpm: ["装依赖一律用 pnpm，不用 yarn", "依赖", "dependencies", "包管理器", "package manager", "pnpm"],
+	commit: ["提交信息写英文，一句话说清为什么", "提交信息", "commit message", "git"],
+	diff: ["不要自动提交代码，先给我看 diff", "提交", "commit", "diff"],
+	friday: ["不要在周五下午部署", "部署", "deploy", "周五", "Friday"],
+	router: ["家里的路由器是 MikroTik，管理地址 192.168.88.1", "路由器", "router", "MikroTik", "RouterOS"],
+	nas: ["NAS 上的照片备份在 /volume1/photo，每周日凌晨同步", "NAS", "照片", "photos", "备份", "backup"],
+	hermes: ["Hermes keeps its data in PostgreSQL", "Hermes", "database", "数据库", "PostgreSQL"],
+	postgres: ["PostgreSQL listens on port 5433", "PostgreSQL", "端口", "port"],
+	piano: ["女儿每周三下午四点上钢琴课", "女儿", "daughter", "钢琴课", "piano lesson"],
+	blog: ["博客迁移到 Astro 做了一半，剩下评论功能", "博客", "blog", "Astro", "迁移", "migration"],
+	weekly: ["周报每周五下班前发给团队", "周报", "weekly report"],
+	chinese: ["回答用中文，术语保留英文", "语言", "language", "中文", "Chinese"],
+	cat: ["家里的猫叫豆豆，对鸡肉过敏", "猫", "cat", "宠物", "pet", "豆豆"],
+	dog: ["狗叫多多，三岁的柯基", "狗", "dog", "多多"],
+	pill: ["每天早上八点要吃降压药", "药", "medicine", "降压药"],
+	news: ["每天早上 8 点推送科技新闻摘要", "新闻", "news", "摘要"],
+	birthday: ["我的生日是 5 月 3 日", "生日", "birthday"],
+	son: ["儿子 7 岁，上小学二年级", "儿子", "son", "小学"],
+	lint: ["Always run the linter before pushing", "linter", "lint"],
+	test: ["每次改完代码都要跑测试", "测试", "test", "代码"],
+	travel: ["出行优先坐高铁，不坐飞机", "出行", "travel", "高铁"],
+	go: ["后端服务用 Go 写", "Go", "golang", "后端", "backend"],
+	home: ["Lives in Berlin and works from home", "Berlin", "柏林", "work from home"],
+	printer: ["打印机在二楼", "打印机", "printer", "问题"],
+};
+
 function lived(t: TestContext) {
 	const all = empty(t);
-	all.add("装依赖一律用 pnpm，不用 yarn", ["依赖", "dependencies", "包管理器", "package manager", "pnpm"], { kind: "preference" });
-	all.add("提交信息写英文，一句话说清为什么", ["提交信息", "commit message", "git"], { kind: "preference" });
-	all.add("家里的路由器是 MikroTik，管理地址 192.168.88.1", ["路由器", "router", "MikroTik", "RouterOS"]);
-	all.add("NAS 上的照片备份在 /volume1/photo，每周日凌晨同步", ["NAS", "照片", "photos", "备份", "backup"]);
-	all.add("Hermes keeps its data in PostgreSQL", ["Hermes", "database", "数据库", "PostgreSQL"]);
-	all.add("PostgreSQL listens on port 5433", ["PostgreSQL", "端口", "port"]);
-	all.add("女儿每周三下午四点上钢琴课", ["女儿", "daughter", "钢琴课", "piano lesson"]);
-	all.add("博客迁移到 Astro 做了一半，剩下评论功能", ["博客", "blog", "Astro", "迁移", "migration"], { kind: "state" });
-	all.add("周报每周五下班前发给团队", ["周报", "weekly report"], { kind: "preference" });
-	all.add("回答用中文，术语保留英文", ["语言", "language", "中文", "Chinese"], { kind: "preference" });
-	return all;
+	for (const [content, ...terms] of Object.values(LIVED)) all.add(content, terms);
+	const names = new Map(Object.entries(LIVED).map(([name, [content]]) => [content, name]));
+	return { ...all, names: (question: string) => all.ask(question, 9).map((content) => names.get(content)).sort().join(" ") };
 }
 
-test("recalls what a question is about, in either language", (t) => {
-	const { add, ask } = lived(t);
-	assert.deepEqual(ask("路由器的管理地址是多少？"), ["家里的路由器是 MikroTik，管理地址 192.168.88.1"]);
-	assert.deepEqual(ask("what's my router's address again?"), ["家里的路由器是 MikroTik，管理地址 192.168.88.1"]);
-	assert.deepEqual(ask("我女儿的钢琴课是几点"), ["女儿每周三下午四点上钢琴课"]);
-	assert.deepEqual(ask("When are the piano lessons?"), ["女儿每周三下午四点上钢琴课"]);
-	add("The garage code is 4711");
-	add("The garage door sticks");
-	for (const question of ["I don't remember the garage", "I don’t remember the garage", "we're at the garage, isn't it"]) assert.equal(ask(question).length, 2, question);
+// Both directions side by side, so that a change made for one of them shows what it does to the other.
+test("a request recalls what it names, in either language", (t) => {
+	const { names } = lived(t);
+	for (const [request, found] of Object.entries({
+		"路由器的管理地址是多少？": "router",
+		"路由器密码忘了": "router",
+		"what's my router's address again?": "router",
+		"I don’t remember the router’s address": "router",
+		"我女儿的钢琴课是几点": "piano",
+		"When are the piano lessons?": "piano",
+		"我的猫该打疫苗了": "cat",
+		"给猫买点零食": "cat",
+		"what do my cats eat": "cat",
+		"豆豆今天没精神": "cat",
+		"带多多去洗澡": "dog",
+		"药吃完了，提醒我去买": "pill",
+		"出行怎么安排": "travel",
+		"有什么科技新闻": "news",
+		"Go 项目的目录怎么组织": "go",
+		"which Go version do we use": "go",
+		"Hermes 最近有什么进展": "hermes",
+		"deploying the site tonight": "friday",
+		"can I work from home tomorrow": "home",
+		"把周报发了": "weekly",
+		"写个提交信息": "commit diff",
+		"帮我新建一个小工具，扫描 NAS 上按日期命名的文件夹，把重复的图片列成表格，界面简单一点就行。先装好依赖，跑一遍单元测试，再推到远端": "nas pnpm test",
+		[`${"at run (/srv/app/index.js:3:1)\n".repeat(5_000)}为什么博客打不开`]: "blog",
+	}))
+		assert.equal(names(request), found, request.slice(-60));
 });
 
-test("a topic may be a single character", (t) => {
-	const { add, ask } = lived(t);
-	add("家里的猫叫豆豆，对鸡肉过敏", ["猫", "cat"]);
-	for (const question of ["我的猫该打疫苗了", "我家的猫不能吃什么", "给猫买点零食", "what do my cats eat"]) assert.deepEqual(ask(question), ["家里的猫叫豆豆，对鸡肉过敏"], question);
-	assert.deepEqual(ask("该走了"), []);
-	// 路由器 comes out of the dictionary as three characters, one of them an everyday word.
-	assert.deepEqual(ask("路由器密码忘了"), ["家里的路由器是 MikroTik，管理地址 192.168.88.1"]);
-	add("报销单交给小王");
-	assert.deepEqual(ask("报销单该咋办"), ["报销单交给小王"]);
-});
-
-test("a long request recalls every memory whose topic it names, however much else it says", (t) => {
-	const { ask } = lived(t);
-	const request = "帮我新建一个小工具，扫描 NAS 上按日期命名的文件夹，把重复的图片列成表格，界面简单一点就行。先装好依赖，跑一遍单元测试，再把代码推到远端，提交信息按老规矩写";
-	assert.deepEqual(ask(request).sort(), ["NAS 上的照片备份在 /volume1/photo，每周日凌晨同步", "提交信息写英文，一句话说清为什么", "装依赖一律用 pnpm，不用 yarn"]);
-	assert.deepEqual(ask(`${"at run (/srv/app/index.js:3:1)\n".repeat(5_000)}为什么博客打不开`), ["博客迁移到 Astro 做了一半，剩下评论功能"]);
-});
-
-test("recalls nothing when nothing on record is about it", (t) => {
-	const { ask } = lived(t);
-	for (const question of ["继续", "好的，谢谢", "?", "今天天气怎么样", "Write a haiku about autumn leaves", "帮我看看这段代码有什么问题", "what time is it in Tokyo", "把这首诗翻译成法语"])
-		assert.deepEqual(ask(question), [], question);
+test("a request that names nothing on record recalls nothing, whatever everyday words it shares", (t) => {
+	const { names } = lived(t);
+	const requests = `继续|好的，谢谢|?|不要这样写|先不要动|不要紧|我的天|这是我的问题吗|都要|每次都这样|用不用重启|没了|什么时候|该走了|换个说法|再短一点|那就算了|你能做什么
+		今天天气怎么样|帮我看看这个有什么问题|把这首诗翻译成法语|12 月 28 日提醒我开会|6月1日有空吗|60 岁能买什么保险|下午三点半叫我|今晚吃什么|1+1 等于几|二楼的灯坏了，这个问题怎么反映
+		run it|running it again|is it still running?|it keeps failing|makes sense|it works now|who called?|before that, run it|write a new script to rename files|create a new project for the landing page
+		what time is it in Tokyo|Write a haiku about autumn leaves|I'll do it later|we've always done 5 of those|that's not what I meant|make it shorter|looks good, thanks!|set up a home assistant`;
+	for (const request of requests.split(/\||\n\t*/u)) assert.equal(names(request), "", request);
+	assert.equal(names(`${"x ".repeat(5_000)}NAS${" x".repeat(5_000)}`), "", "the middle of a long paste");
 	assert.deepEqual(empty(t).ask("路由器"), []);
+});
+
+test("a term is named by its other English forms, and a name written in a memory needs no term", (t) => {
+	for (const forms of ["invoice invoices invoicing", "deploy deploys deployed", "company companies", "cookie cookies", "address addresses", "shop shopping", "backup backups"])
+		for (const term of forms.split(" ")) {
+			const { add, ask } = empty(t);
+			add("on record", [term]);
+			for (const form of forms.split(" ")) assert.equal(ask(`about the ${form}`).length, 1, `${term} by ${form}`);
+		}
+	const { add, ask } = empty(t);
+	add("VPN at home is WireGuard");
+	assert.deepEqual(ask("restart wireguard"), ["VPN at home is WireGuard"]);
 });
 
 test("a topic much is remembered about is still recalled, whatever else the request says", (t) => {
 	const { add, ask } = lived(t);
-	for (let i = 0; i < 40; i++) add(`Hermes module ${i} is done`, ["Hermes", "赫尔墨斯"]);
+	for (let i = 0; i < 60; i++) add(`Hermes module ${i} is done`, ["Hermes", "赫尔墨斯"]);
 	for (const request of ["Hermes 最近有什么进展", "Hermes 首页打开很慢，帮我找一下原因", "赫尔墨斯的部署脚本要重写"]) assert.equal(ask(request).length, 5, request);
-});
-
-test("everyday words are no topic, however they are joined or shortened", (t) => {
-	const { add, ask } = lived(t);
-	add("不要自动提交代码，先给我看 diff");
-	add("我的生日是 5 月 3 日");
-	add("每次改完都要跑测试，不用问我");
-	add("每天早上 8 点推送科技摘要", ["news"]);
-	add("Always run the linter before pushing");
-	add("打印机在二楼", ["打印机", "问题"]);
-	for (const question of ["二楼灯坏了，这个问题怎么跟物业反映，帮我写一段话", "不要这样写", "先不要动", "我的天", "这是我的问题吗", "都要", "每次都这样", "用不用重启", "什么时候", "没了", "下午 3 点叫我", "write a new script to rename files", "run it", "before that, run it", "I'll do it later", "we've always done 5 of those"])
-		assert.deepEqual(ask(question), [], question);
 });
 
 test("a word many memories merely mention does not make any of them relevant", (t) => {
@@ -125,12 +150,19 @@ test("neither an ordinary word nor a name that is everywhere leads from one memo
 
 test("of two that match alike the one said more recently comes first, and a state ages faster than a preference", (t) => {
 	const { add, ask } = empty(t);
-	add("backup runs at 3", [], { age: 200 });
-	add("backup runs at 4", [], { age: 2 });
+	add("backup runs at 3", ["backup"], { age: 200 });
+	add("backup runs at 4", ["backup"], { age: 2 });
 	assert.deepEqual(ask("backup"), ["backup runs at 4", "backup runs at 3"]);
-	add("invoices half sent", [], { kind: "state", age: 20 });
-	add("invoices as PDF", [], { kind: "preference", age: 25 });
+	add("invoices half sent", ["invoice"], { kind: "state", age: 20 });
+	add("invoices as PDF", ["invoice"], { kind: "preference", age: 25 });
 	assert.deepEqual(ask("invoice"), ["invoices as PDF", "invoices half sent"]);
+});
+
+test("the memory that says the rarer words of a request comes first", (t) => {
+	const { add, ask } = empty(t);
+	add("deploy with podman", ["deploy"], { age: 3 });
+	for (let i = 0; i < 6; i++) add(`deploy service ${i} at night`, ["deploy"], { age: 1 });
+	assert.equal(ask("how do I deploy a service with podman")[0], "deploy with podman");
 });
 
 test("explain leads back to what the user said, through everything it replaced", (t) => {

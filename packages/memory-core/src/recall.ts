@@ -1,9 +1,7 @@
 import type { Evidence, Memory, MemoryKind, MemoryStore, Message } from "./store.ts";
-import { common, ends, subjects, words } from "./words.ts";
+import { ends, sayer, subjects } from "./words.ts";
 
 const QUESTION_CHARACTERS = 4_000;
-/** How much of what is asked a memory has to say to be about it. */
-const COVERAGE = 0.45;
 /** A name leads from one memory to another while no more memories than this say it, or this share of them. */
 const RARE = 5;
 const RARE_SHARE = 0.02;
@@ -28,53 +26,36 @@ export interface Recalled extends Memory {
 	via?: string;
 }
 
-/** The memories that bear on what the user just wrote, the most relevant first; none when nothing does. */
+/**
+ * The memories whose topic the user just named, the most relevant first; none when they named none. Sharing other words
+ * is not enough: every request shares some with something.
+ */
 export function recall(store: MemoryStore, question: string, limit = 5, now = Date.now()): Recalled[] {
 	const size = store.size();
 	question = ends(question, QUESTION_CHARACTERS);
-	const topics = subjects(question);
-	const asked = topics
-		.map(({ word, guessed }) => {
-			const all = store.saying(word);
-			return { word, guessed, all, weight: Math.log(1 + size / Math.max(1, all.size)) };
-		})
-		.filter(({ guessed, all }) => all.size || !guessed);
-	const total = asked.reduce((sum, { weight }) => sum + weight, 0);
-
-	const telling = (text: string) => words(text).filter((word) => !common(word)).map(singular);
-	const said = new Set([...telling(question), ...topics.map(({ word }) => word)]);
-	const named = new Map<string, boolean>();
-	const names = (term: string) => {
-		if (!named.has(term)) {
-			const wanted = telling(term);
-			named.set(term, wanted.length > 0 && wanted.every((word) => said.has(word)));
-		}
-		return named.get(term);
-	};
+	const says = sayer(question);
+	const asked = subjects(question).map((word) => ({ word, all: store.saying(word) })).filter(({ all }) => all.size);
 
 	const found: { id: number; matched: string[]; score: number; saidAt: number }[] = [];
 	for (const id of new Set(asked.flatMap(({ all }) => [...all]))) {
-		const { kind, terms } = store.memory(id)!;
+		const memory = store.memory(id)!;
+		if (![...memory.terms, ...writtenNames(memory)].some(says)) continue;
 		const matched = asked.filter(({ all }) => all.has(id));
-		const weight = matched.reduce((sum, word) => sum + word.weight, 0);
-		// Either much of the question is about it, or the question names its topic, whatever else it says.
-		if (weight < COVERAGE * total && !terms.some(names)) continue;
+		// The fewer memories say a word, the more it tells them apart.
+		const weight = matched.reduce((sum, { all }) => sum + Math.log(1 + size / all.size), 0);
 		const saidAt = store.evidence(id).at(-1)!.at;
-		const { halfLife, floor } = AGEING[kind];
+		const { halfLife, floor } = AGEING[memory.kind];
 		found.push({ id, matched: matched.map(({ word }) => word), saidAt, score: weight * (floor + (1 - floor) * 2 ** (-Math.max(0, now - saidAt) / halfLife)) });
 	}
 	found.sort((a, b) => b.score - a.score || b.saidAt - a.saidAt || b.id - a.id);
 	const recalled = found.slice(0, limit).map(({ id, matched, saidAt }): Recalled => ({ ...store.memory(id)!, saidAt, matched }));
-	const missing = asked.filter(({ word, all }) => all.size && !recalled.some(({ matched }) => matched.includes(word)));
+	const missing = asked.filter(({ word }) => !recalled.some(({ matched }) => matched.includes(word)));
 	if (recalled.length && recalled.length < limit && missing.length) {
 		const linked = link(store, recalled, missing, Math.max(RARE, size * RARE_SHARE));
 		if (linked) recalled.push(linked);
 	}
 	return recalled;
 }
-
-/** Good enough to tell that "invoices" names the term "invoice"; full-text search does its own. */
-const singular = (word: string) => word.replace(/(?<=[a-z]{3})s$/u, "");
 
 /**
  * The memory that completes the answer by way of a name. "Which port does Hermes' database use" finds that Hermes keeps
@@ -92,11 +73,11 @@ function link(store: MemoryStore, recalled: readonly Recalled[], missing: readon
 	return undefined;
 }
 
-/** The names a memory states: those of its terms it says itself, and words no sentence writes that way, such as NAS, v2.1 or WireGuard. */
-function namesIn({ content, terms }: Memory): string[] {
-	const written = content.match(/[A-Za-z][\w.+-]*\w/gu) ?? [];
-	return [...terms.filter((term) => content.toLowerCase().includes(term.toLowerCase())), ...written.filter((word) => /.[A-Z\d]/u.test(word))];
-}
+/** The names a memory states: those of its terms it says itself, and those written in it. */
+const namesIn = (memory: Memory): string[] => [...memory.terms.filter((term) => memory.content.toLowerCase().includes(term.toLowerCase())), ...writtenNames(memory)];
+
+/** Words no sentence writes that way unless they are names, such as NAS, v2.1 or WireGuard. */
+const writtenNames = ({ content }: Memory): string[] => (content.match(/[A-Za-z][\w.+-]*\w/gu) ?? []).filter((word) => /.[A-Z\d]/u.test(word));
 
 export interface Explained extends Memory {
 	/** Where the user said it, oldest first. */

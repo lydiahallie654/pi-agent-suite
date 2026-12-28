@@ -11,8 +11,12 @@ CREATE TABLE messages (
 	entry TEXT NOT NULL,
 	at INTEGER NOT NULL,
 	text TEXT NOT NULL,
+	-- Set once learned from. Until then each reply that could not be read counts against it.
+	learned_at INTEGER,
+	bad_replies INTEGER NOT NULL DEFAULT 0,
 	UNIQUE (session, entry)
 ) STRICT;
+CREATE INDEX messages_to_learn ON messages (id) WHERE learned_at IS NULL;
 CREATE TABLE memories (
 	id INTEGER PRIMARY KEY,
 	kind TEXT NOT NULL CHECK (kind IN ('preference', 'fact', 'state')),
@@ -34,7 +38,13 @@ CREATE VIRTUAL TABLE memory_words USING fts5 (words, content='', contentless_del
 /** How the user wants things done; how something is; where a piece of work stands. */
 export type MemoryKind = "preference" | "fact" | "state";
 
-/** Something the user said. `session` and `entry` are the host's ids for where it stands in the transcript. */
+/** After this many replies that could not be read, a message is passed over so the ones after it can be learned from. */
+const MAX_BAD_REPLIES = 3;
+
+/**
+ * Something the user typed. Memories rest on nothing else: the host never hands over a tool's output, the assistant's
+ * text, a summary, or what another person wrote. `session` and `entry` are its ids for where it stands in the transcript.
+ */
 export interface Message {
 	session: string;
 	entry: string;
@@ -109,16 +119,51 @@ export class MemoryStore {
 		return Number(this.db.prepare("SELECT id FROM messages WHERE session = ? AND entry = ?").get(session, entry)!.id);
 	}
 
+	/** The oldest messages not learned from yet, all of one session and no more than `bytes` together, but at least one. */
+	toLearn(bytes: number): (Message & { id: number })[] {
+		return this.db
+			.prepare(
+				`WITH waiting AS (SELECT * FROM messages WHERE learned_at IS NULL AND bad_replies < ${MAX_BAD_REPLIES}),
+				batch AS (SELECT *, sum(octet_length(text)) OVER (ORDER BY id) AS bytes FROM waiting WHERE session = (SELECT session FROM waiting ORDER BY id LIMIT 1))
+				SELECT id, session, entry, at, text FROM batch WHERE bytes <= ? OR id = (SELECT min(id) FROM batch) ORDER BY id`,
+			)
+			.all(bytes) as unknown as (Message & { id: number })[];
+	}
+
+	/** What the user said in the same session right before a message, oldest first. */
+	before(message: number, limit: number): (Message & { id: number })[] {
+		return this.db
+			.prepare(
+				`SELECT id, session, entry, at, text FROM messages
+				WHERE session = (SELECT session FROM messages WHERE id = ?1) AND id < ?1 ORDER BY id DESC LIMIT ?2`,
+			)
+			.all(message, limit)
+			.reverse() as unknown as (Message & { id: number })[];
+	}
+
+	learned(messages: readonly number[], now = Date.now()): void {
+		for (const id of messages) this.db.prepare("UPDATE messages SET learned_at = ? WHERE id = ?").run(now, id);
+	}
+
+	badReply(messages: readonly number[]): void {
+		for (const id of messages) this.db.prepare("UPDATE messages SET bad_replies = bad_replies + 1 WHERE id = ?").run(id);
+	}
+
 	add({ kind, content, terms, evidence }: NewMemory, now = Date.now()): number {
 		if (!evidence.length) throw new Error("a memory needs evidence");
 		return this.transaction(() => {
 			const { lastInsertRowid: id } = this.db
 				.prepare("INSERT INTO memories (kind, content, terms, created_at) VALUES (?, ?, ?, ?)")
 				.run(kind, content, JSON.stringify(terms), now);
-			for (const { message, quote } of evidence) this.db.prepare("INSERT INTO evidence (memory, message, quote) VALUES (?, ?, ?)").run(id, message, quote);
+			for (const item of evidence) this.addEvidence(Number(id), item);
 			this.db.prepare("INSERT INTO memory_words (rowid, words) VALUES (?, ?)").run(id, words([content, ...terms].join("\n")).join(" "));
 			return Number(id);
 		});
+	}
+
+	/** The user said it again. A message counts once for a memory. */
+	addEvidence(memory: number, { message, quote }: Evidence): void {
+		this.db.prepare("INSERT INTO evidence (memory, message, quote) VALUES (?, ?, ?) ON CONFLICT DO NOTHING").run(memory, message, quote);
 	}
 
 	/** Take a memory out of use, for the one that replaces it if there is one. */
@@ -140,6 +185,14 @@ export class MemoryStore {
 		return this.db
 			.prepare("SELECT message, quote, session, entry, at, text FROM evidence JOIN messages ON messages.id = message WHERE memory = ? ORDER BY at, message")
 			.all(id) as unknown as (Message & Evidence)[];
+	}
+
+	/** Memories in use that rest on any of these messages. */
+	restingOn(messages: readonly number[]): Memory[] {
+		return this.db
+			.prepare("SELECT * FROM memories WHERE retired_at IS NULL AND id IN (SELECT memory FROM evidence WHERE message IN (SELECT value FROM json_each(?))) ORDER BY id")
+			.all(JSON.stringify(messages))
+			.map(toMemory);
 	}
 
 	/** Memories in use that share a word with `text`, best match first. */

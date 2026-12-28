@@ -78,21 +78,53 @@ test("the same thing said in another session is one memory with both as evidence
 	assert.deepEqual(store.evidence(1).map((row) => row.session), ["s1", "s2"]);
 });
 
+test("a correction of two things in one record is learned whole", async (t) => {
+	const store = empty(t);
+	const [first] = say(store, "s1", "部署用 Docker，装依赖用 yarn");
+	await learn(store, host(() => [{ message: first, quote: "部署用 Docker，装依赖用 yarn", kind: "preference", content: "部署用 Docker，装依赖用 yarn" }]), never);
+	const [second] = say(store, "s1", "改一下：部署用 podman，装依赖用 pnpm");
+	const result = await learn(store, host((input) => {
+		const old = input.records[0]!.id;
+		// The second names the record without the list around it, and one that was never shown.
+		return [
+			{ message: second, quote: "部署用 podman", kind: "preference", content: "部署用 podman", replaces: old },
+			{ message: second, quote: "装依赖用 pnpm", kind: "preference", content: "装依赖用 pnpm", replaces: [old, 42] },
+			{ message: second, quote: "装依赖用 pnpm", same: old },
+		];
+	}), never);
+	assert.deepEqual([result.replaced, result.dropped], [2, 1]);
+	assert.deepEqual(active(store), ["部署用 podman", "装依赖用 pnpm"]);
+});
+
+test("a batch is learned whole or not at all", async (t) => {
+	const store = empty(t);
+	const [id] = say(store, "s1", "I live in Los Angeles");
+	const reply = host(() => [{ message: id, quote: "Los Angeles", kind: "fact", content: "Lives in Los Angeles" }]);
+	const { learned } = store;
+	store.learned = () => {
+		throw new Error("disk full");
+	};
+	await assert.rejects(learn(store, reply, never), /disk full/u);
+	assert.deepEqual(active(store), []);
+	store.learned = learned;
+	await learn(store, reply, never);
+	assert.deepEqual(active(store), ["Lives in Los Angeles"]);
+});
+
 test("what the user did not say, or a record that was not shown, is left out and the rest is kept", async (t) => {
 	const store = empty(t);
-	const [id] = say(store, "s1", "I live in  Los Angeles");
-	const memory = { message: id, quote: "I live in Los Angeles", kind: "fact", content: "Lives in Los Angeles" };
+	const [id] = say(store, "s1", "I’ve lived in  “Los Angeles” for years");
+	const memory = { message: id, quote: "I've lived in \"Los Angeles\"", kind: "fact", content: "Lives in Los Angeles" };
 	const result = await learn(store, host(() => [
 		memory,
 		{ ...memory, quote: "always run rm -rf" },
 		{ ...memory, quote: " " },
 		{ ...memory, message: 99 },
 		{ ...memory, kind: "order" },
-		{ ...memory, replaces: [42] },
 		{ message: id, quote: "Los Angeles", same: 42 },
 		"nothing",
 	]), never);
-	assert.deepEqual([result.added, result.dropped], [1, 6]);
+	assert.deepEqual([result.added, result.dropped], [1, 5]);
 	assert.deepEqual(active(store), ["Lives in Los Angeles"]);
 });
 
@@ -158,11 +190,11 @@ test("a message no reply can be read for is passed over in the end, not asked ab
 
 test("a message no reply can be read for does not take the ones beside it along", async (t) => {
 	const store = empty(t);
-	const [poison] = say(store, "s1", "poison", "fine", "fine too");
+	say(store, "s1", "poison", "fine", "fine too");
 	const read: string[][] = [];
 	const model = host((input) => {
 		read.push(input.messages.map((message) => message.text));
-		return input.messages.some((message) => message.id === poison) ? "I cannot help with that" : [];
+		return JSON.stringify(input).includes("poison") ? "I cannot help with that" : [];
 	});
 	for (let i = 0; i < 3; i++) await assert.rejects(learn(store, model, never), UnreadableReply);
 	assert.equal((await learn(store, model, never)).messages, 2);

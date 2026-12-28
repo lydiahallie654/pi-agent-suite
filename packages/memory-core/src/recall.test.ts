@@ -36,11 +36,14 @@ function lived(t: TestContext) {
 }
 
 test("recalls what a question is about, in either language", (t) => {
-	const { ask } = lived(t);
+	const { add, ask } = lived(t);
 	assert.deepEqual(ask("路由器的管理地址是多少？"), ["家里的路由器是 MikroTik，管理地址 192.168.88.1"]);
 	assert.deepEqual(ask("what's my router's address again?"), ["家里的路由器是 MikroTik，管理地址 192.168.88.1"]);
 	assert.deepEqual(ask("我女儿的钢琴课是几点"), ["女儿每周三下午四点上钢琴课"]);
 	assert.deepEqual(ask("When are the piano lessons?"), ["女儿每周三下午四点上钢琴课"]);
+	add("The garage code is 4711");
+	add("The garage door sticks");
+	for (const question of ["I don't remember the garage", "I don’t remember the garage"]) assert.equal(ask(question).length, 2, question);
 });
 
 test("a long request recalls every memory whose topic it names, however much else it says", (t) => {
@@ -57,10 +60,16 @@ test("recalls nothing when nothing on record is about it", (t) => {
 	assert.deepEqual(empty(t).ask("路由器"), []);
 });
 
-test("a word most memories say does not make any of them relevant", (t) => {
+test("a topic much is remembered about is still recalled, whatever else the request says", (t) => {
+	const { add, ask } = lived(t);
+	for (let i = 0; i < 40; i++) add(`Hermes module ${i} is done`, ["Hermes", "赫尔墨斯"]);
+	for (const request of ["Hermes 最近有什么进展", "Hermes 首页打开很慢，帮我找一下原因", "赫尔墨斯的部署脚本要重写"]) assert.equal(ask(request).length, 5, request);
+});
+
+test("a word many memories merely mention does not make any of them relevant", (t) => {
 	const { add, ask } = empty(t);
-	for (let i = 0; i < 30; i++) add(`server ${i} runs service number ${i}`, ["server"]);
-	add("the server room code is taped under the desk", ["server", "room code"]);
+	for (let i = 0; i < 30; i++) add(`server ${i} runs service number ${i}`, [`service ${i}`]);
+	add("the server room code is taped under the desk", ["room code"]);
 	assert.deepEqual(ask("deploy the new landing page to a server with nginx and certificates"), []);
 	assert.deepEqual(ask("what is the room code"), ["the server room code is taped under the desk"]);
 });
@@ -75,6 +84,18 @@ test("a name leads to the memory that completes the answer, and only to that one
 	assert.deepEqual(found.map(({ id, via }) => [id, via]), [[1, undefined], [port, "PostgreSQL"]]);
 	assert.deepEqual(found[1]!.matched, ["port"]);
 	assert.deepEqual(ask("which port does the Hermes database cluster use", 1), ["Hermes keeps its data in PostgreSQL"]);
+});
+
+test("neither an ordinary word nor a name that is everywhere leads from one memory to another", (t) => {
+	const { add, ask } = empty(t);
+	for (let i = 0; i < 40; i++) add(`Book ${i} is on a shelf`);
+	add("The blog is written in Astro", ["blog"]);
+	add("The port of Grafana is 3000", ["Grafana"]);
+	assert.deepEqual(ask("which port does the blog listen on"), ["The blog is written in Astro"]);
+	add("Invoices are kept on the NAS", ["invoices"]);
+	for (let i = 0; i < 6; i++) add(`The NAS has a share for project ${i}`);
+	add("The NAS answers on port 5000");
+	assert.deepEqual(ask("which port do the invoices go through"), ["Invoices are kept on the NAS"]);
 });
 
 test("of two that match alike the one said more recently comes first, and a state ages faster than a preference", (t) => {

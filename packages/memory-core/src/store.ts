@@ -133,12 +133,12 @@ export class MemoryStore {
 			.all(bytes) as unknown as (Message & { id: number })[];
 	}
 
-	/** What the user said in the same session right before a message, oldest first. */
+	/** What the user said in the same session right before a message and was learned from, oldest first. */
 	before(message: number, limit: number): (Message & { id: number })[] {
 		return this.db
 			.prepare(
 				`SELECT id, session, entry, at, text FROM messages
-				WHERE session = (SELECT session FROM messages WHERE id = ?1) AND id < ?1 ORDER BY id DESC LIMIT ?2`,
+				WHERE session = (SELECT session FROM messages WHERE id = ?1) AND id < ?1 AND learned_at IS NOT NULL ORDER BY id DESC LIMIT ?2`,
 			)
 			.all(message, limit)
 			.reverse() as unknown as (Message & { id: number })[];

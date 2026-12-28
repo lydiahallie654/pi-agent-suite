@@ -37,7 +37,7 @@ export interface Learned {
 	replaced: number;
 	/** Said again. */
 	confirmed: number;
-	/** Items of a reply left out because they do not hold: words the user did not say, or a record that was not shown. */
+	/** Items of a reply left out because they do not hold, such as words the user did not say. */
 	dropped: number;
 	/** One for each answer that was used. */
 	usage: Usage[];
@@ -84,30 +84,29 @@ function show({ id, at, text }: Message & { id: number }, most: number): { id: n
 	return { id, date: new Date(at).toISOString().slice(0, 10), text: ends(text, most) };
 }
 
-/** Records one item of a reply, if it holds. `records` are those in use that the model was shown. */
-function apply(store: MemoryStore, item: Record<string, unknown>, said: ReadonlyMap<number, string>, records: Map<number, Memory>): "added" | "replaced" | "confirmed" | "dropped" {
+/** Records one item of a reply, if it holds. `records` are those the model was shown. */
+function apply(store: MemoryStore, item: Record<string, unknown>, said: ReadonlyMap<number, string>, records: ReadonlyMap<number, Memory>): "added" | "replaced" | "confirmed" | "dropped" {
 	const { message, quote, same } = item;
-	const replaces = item.replaces ?? [];
 	if (typeof message !== "number" || typeof quote !== "string" || !quotes(said.get(message), quote)) return "dropped";
 	const evidence = { message, quote };
+	const inUse = (id: number) => !store.memory(id)!.retiredAt;
 	if (same !== undefined && same !== null) {
-		if (!records.has(same as number)) return "dropped";
+		if (!records.has(same as number) || !inUse(same as number)) return "dropped";
 		store.addEvidence(same as number, evidence);
 		return "confirmed";
 	}
 	const memory = asMemory(item);
-	if (!memory || !Array.isArray(replaces) || !replaces.every((id) => records.has(id))) return "dropped";
+	if (!memory) return "dropped";
 	const id = store.add({ ...memory, evidence: [evidence] });
-	for (const old of new Set<number>(replaces)) {
-		store.retire(old, id);
-		records.delete(old);
-	}
+	// Two items may each correct a part of one record: the first retires it.
+	const replaces = [item.replaces].flat().filter((old): old is number => records.has(old as number));
+	for (const old of replaces) if (inUse(old)) store.retire(old, id);
 	return replaces.length ? "replaced" : "added";
 }
 
-/** Whether the text has these words, however they are spaced. */
+/** Whether the text has these words, however they are spaced and whichever quotation marks they are in. */
 function quotes(text: string | undefined, quote: string): boolean {
-	const plain = (value: string) => value.replace(/\s+/gu, " ").trim();
+	const plain = (value: string) => value.replace(/\s+/gu, " ").replace(/[“”]/gu, '"').replace(/[‘’]/gu, "'").trim();
 	return !!text && !!plain(quote) && plain(text).includes(plain(quote));
 }
 

@@ -4,7 +4,7 @@ import { ends, subjects, words } from "./words.ts";
 const QUESTION_CHARACTERS = 4_000;
 /** How much of what is asked a memory has to say to be about it. */
 const COVERAGE = 0.45;
-/** A term or name stands for one topic while no more memories than this say it, or this share of them. */
+/** A name leads from one memory to another while no more memories than this say it, or this share of them. */
 const RARE = 5;
 const RARE_SHARE = 0.02;
 
@@ -31,7 +31,6 @@ export interface Recalled extends Memory {
 /** The memories that bear on what the user just wrote, the most relevant first; none when nothing does. */
 export function recall(store: MemoryStore, question: string, limit = 5, now = Date.now()): Recalled[] {
 	const size = store.size();
-	const rare = Math.max(RARE, size * RARE_SHARE);
 	question = ends(question, QUESTION_CHARACTERS);
 	const asked = subjects(question).map((word) => {
 		const all = store.saying(word);
@@ -42,7 +41,7 @@ export function recall(store: MemoryStore, question: string, limit = 5, now = Da
 	const said = new Set(words(question).map(singular));
 	const named = new Map<string, boolean>();
 	const names = (term: string) => {
-		if (!named.has(term)) named.set(term, words(term).every((word) => said.has(singular(word))) && subjects(term).length > 0 && store.saying(term).size <= rare);
+		if (!named.has(term)) named.set(term, words(term).every((word) => said.has(singular(word))) && subjects(term).length > 0);
 		return named.get(term);
 	};
 
@@ -61,7 +60,7 @@ export function recall(store: MemoryStore, question: string, limit = 5, now = Da
 	const recalled = found.slice(0, limit).map(({ id, matched, saidAt }): Recalled => ({ ...store.memory(id)!, saidAt, matched }));
 	const missing = asked.filter(({ word, all }) => all.size && !recalled.some(({ matched }) => matched.includes(word)));
 	if (recalled.length && recalled.length < limit && missing.length) {
-		const linked = link(store, recalled, missing, rare);
+		const linked = link(store, recalled, missing, Math.max(RARE, size * RARE_SHARE));
 		if (linked) recalled.push(linked);
 	}
 	return recalled;
@@ -86,10 +85,10 @@ function link(store: MemoryStore, recalled: readonly Recalled[], missing: readon
 	return undefined;
 }
 
-/** The names a memory states: those of its terms it says itself, and words written like a name, such as NAS, v2.1 or WireGuard. */
+/** The names a memory states: those of its terms it says itself, and words no sentence writes that way, such as NAS, v2.1 or WireGuard. */
 function namesIn({ content, terms }: Memory): string[] {
 	const written = content.match(/[A-Za-z][\w.+-]*\w/gu) ?? [];
-	return [...terms.filter((term) => content.toLowerCase().includes(term.toLowerCase())), ...written.filter((word) => /[A-Z\d]/u.test(word))];
+	return [...terms.filter((term) => content.toLowerCase().includes(term.toLowerCase())), ...written.filter((word) => /.[A-Z\d]/u.test(word))];
 }
 
 export interface Explained extends Memory {

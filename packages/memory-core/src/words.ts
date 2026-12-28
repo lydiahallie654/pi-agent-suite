@@ -25,7 +25,7 @@ const SEGMENTER = new Intl.Segmenter("zh", { granularity: "word" });
 export function subjects(question: string): string[] {
 	const found = new Set<string>();
 	let alone = "";
-	for (const { segment, isWordLike } of SEGMENTER.segment(question.normalize("NFKC").toLowerCase().replace(/['’]s\b/gu, ""))) {
+	for (const { segment, isWordLike } of SEGMENTER.segment(question.normalize("NFKC").toLowerCase().replaceAll("’", "'").replace(/'s\b/gu, ""))) {
 		const word = isWordLike && !COMMON.has(segment) ? segment : "";
 		if (CJK.test(word) && [...word].length === 1) {
 			if (alone) found.add(alone + word);

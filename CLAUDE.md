@@ -15,13 +15,25 @@
 5. **自审**：CI 绿后标为 ready，用 `reviewer` subagent（`.claude/agents/reviewer.md`）评审，只给它 repo 和 PR 号。没有这个 agent 类型时，用通用 subagent 并让它先读那个文件。把它的结论原样发成 PR 评论，最后一行是裁定。`fail` 就修，然后对新 head 重审；连续三次不过就停下找 Victor。
 6. **外部独立审查**：自审通过后向 `lydiahallie654` 请求 review，每个 PR 都要。那边用另一家的模型，说明见 [docs/external-review.md](docs/external-review.md)。她给的是独立意见，不做决定：逐条核实，对的就改，不采纳的写明理由，由作者会话裁定。每份 review 回一条 PR 评论，最后一行 `EXTERNAL <review id> answered`。改了代码就对新 head 重新自审，不需要等她再审或批准。自审通过 2 小时后仍没有意见就继续往下走。
 7. **合并门**：在最新 main 的检出上跑 `node scripts/loop.mjs gate <pr>`，最后一行是 `RESULT ok` 才能合。落后 main 就先合入 main，再对新 head 自审。
-8. **合并**：过门后作者会话直接 squash 合并，带上过门的 head：`gh api -X PUT repos/lydiahallie654/pi-agent-suite/pulls/<pr>/merge -f merge_method=squash -f sha=<head>`。例外：认领了 `owner` 是 Victor 的任务，或改变出口含义的 PR，过门后还要他明确同意才合。合完回到 1。
+8. **合并**：过门后作者会话直接 squash 合并，带上过门的 head：`gh api -X PUT repos/lydiahallie654/pi-agent-suite/pulls/<pr>/merge -f merge_method=squash -f sha=<head>`。例外：PR 里有「只有 Victor 能做」的决定，过门后还要他明确同意才合。合完回到 1。
 
 `btnalit/pi-memory-evolution` 是独立项目，**不动它**：不推分支、不开 PR。我们只参考它的部分代码，在本仓库独立开发；觉得它有可优化的地方，只给它提 Issue。
 
 ## 只有 Victor 能做
 
-定 `owner` 是他的任务、改阶段出口的含义、发布 npm、部署、动真实凭据或真实 `memory.db`。需要时说清楚要他做什么，同时继续做不依赖它的任务。
+改变目标或边界（包括阶段出口的含义、`owner` 是他的任务、放宽这一节）、需要他账户权限的操作、不可逆的对外操作（发布 npm、部署、动真实凭据或数据）。需要时说清楚要他做什么，同时继续做不依赖它的任务。其余自行决定并推进。
+
+## 三个度量
+
+`next` 每次先报这三个数，全部从 `plan.json` 和已合并的 PR 自动算，没有要手工填的。
+
+| 度量 | 怎么算 | 目标 | 低于目标时 |
+|---|---|---|---|
+| 高效率 | 近 7 天认领任务的 PR，从打开到合并的中位时间；同时报 PR 数和完成的任务数 | ≤ 24 小时（暂定） | 找出卡在哪一步（CI、自审、等意见），先改那一步 |
+| 高质量 | 完成的任务里，合并后没有再被 `fix` 或 `revert` 的比例 | ≥ 90%（暂定） | 先不取新任务；为返工的原因补一个会红的测试或守卫 |
+| 高完成度 | 到当前阶段为止，已达成出口的比例；同时报全项目的进度 | 100% 才能进下一阶段，由 `check` 强制 | 照 `next` 做未完成的任务 |
+
+修已合并的东西，PR 标题必须是 `fix(原任务 id)`，不能换成别的类型或新任务，否则质量数是假的。拆碎任务不会让完成度变高，因为它按出口算。暂定目标在 Phase 1 结束时按实际数据重定。
 
 ## 代码
 

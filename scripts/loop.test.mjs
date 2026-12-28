@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkPlan, checkTitle, gate, nextTasks } from "./loop.mjs";
+import { checkPlan, checkTitle, describeMeasures, gate, measures, nextTasks } from "./loop.mjs";
 
 const plan = (change = {}) => ({
 	externalReviewer: "outside",
@@ -61,10 +61,42 @@ test("next offers only unblocked, unclaimed work", () => {
 	assert.deepEqual(ids(nextTasks(plan({ phase: 0 }), []).ready), []);
 });
 
+test("measures come from the plan and merged PRs, and cannot be raised by redoing work", () => {
+	const now = Date.parse("2026-01-10T00:00:00Z");
+	const pr = (title, day, hours) => {
+		const merged = Date.parse(`2026-01-${day}T00:00:00Z`);
+		return { title, merged_at: new Date(merged).toISOString(), created_at: new Date(merged - hours * 3_600_000).toISOString() };
+	};
+	const subject = plan({
+		exits: [{ id: "A1", phase: 1, met: ["x"] }, { id: "A2", phase: 1 }, { id: "A3", phase: 2 }],
+		tasks: ["P1-1", "P1-2", "P1-3"].map((id) => ({ id, phase: 1, exits: ["A1"], done: true })).concat({ id: "P1-4", phase: 1, exits: ["A2"] }),
+	});
+	const history = [
+		pr("feat(P1-1): x", "01", 100), // older than the window: still counts for quality, not for efficiency
+		pr("fix(P1-2): the task itself is a fix", "05", 2),
+		pr("docs(P1-2): more", "06", 4),
+		pr("feat(P1-3): x", "07", 6),
+		pr("feat(P1-4): one slice, not done", "08", 30),
+		{ title: "feat(P1-3): abandoned", merged_at: null, created_at: "2026-01-09T00:00:00Z" },
+		pr("docs: no task", "09", 500),
+	];
+	const m = measures(subject, history, now);
+	assert.deepEqual([m.medianHours, m.mergedPrs, m.finished, m.done, m.reworked], [5, 4, 2, 3, []]);
+	assert.deepEqual([m.met, m.due, m.allMet, m.all], [1, 2, 1, 3]);
+	assert.doesNotMatch(describeMeasures(m).join("\n"), /below target/);
+
+	const again = measures(subject, [...history, pr("fix(P1-3): it broke", "09", 1), pr("revert(P1-1): x", "09", 1)], now);
+	assert.deepEqual([again.finished, again.done, again.reworked], [2, 3, ["P1-1", "P1-3"]]);
+	assert.match(describeMeasures(again)[1], /33% \(1\/3\).*reworked: P1-1, P1-3.*below target/);
+	assert.match(describeMeasures(measures(subject, [pr("feat(P1-1): x", "09", 25)], now))[0], /below target/);
+	assert.match(describeMeasures(measures(subject, [], now)).join("\n"), /efficiency  no sample[^]*quality     no sample/);
+});
+
 test("a title that changes behaviour claims a known task", () => {
 	assert.deepEqual(checkTitle("feat(P1-2): x", plan()), []);
 	assert.deepEqual(checkTitle("docs: x", plan()), []);
 	assert.match(checkTitle("feat: x", plan())[0], /must claim a task/);
+	assert.match(checkTitle("revert: x", plan())[0], /must claim a task/);
 	assert.match(checkTitle("feat(P1-9): x", plan())[0], /not in/);
 	assert.match(checkTitle("update stuff", plan())[0], /Conventional/);
 });
@@ -94,6 +126,8 @@ test("gate passes only a reviewed, green, current head", () => {
 	assert.match(gate({ ...ok, comments: [say(`REVIEW pass ${sha}`, "NONE")] })[0], /no review verdict/);
 	assert.match(gate({ ...ok, comments: [say(`REVIEW pass ${sha}`, "OWNER", "outside")] })[0], /no review verdict/);
 	assert.match(gate({ ...ok, comments: [...ok.comments, say(`REVIEW fail ${sha}`)] })[0], /review failed/);
+
+	assert.deepEqual(gate({ ...ok, comments: [say(`REVIEW fail ${sha}`)], now: 0 }), ["review failed"]);
 
 	// The external seat: its approval is not asked for, its opinions are answered, its silence holds nothing up for long.
 	const opinion = (id, state, login = "outside") => ({ id, state, user: { login } });

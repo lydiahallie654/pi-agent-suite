@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The development loop's machine-checked half. The judgement half is in CLAUDE.md.
 //   check          docs/plan.json is consistent
-//   next           what can be started now, and what is in flight
+//   next           the three measures, what is in flight, and what can be started now
 //   title <title>  a PR title claims a task
 //   gate <pr>      may this PR be merged; last line is RESULT ok or RESULT fail
 import { execFileSync } from "node:child_process";
@@ -64,7 +64,7 @@ export function checkTitle(title, plan) {
 	const type = /^(feat|fix|docs|refactor|perf|test|build|ci|chore|revert)(\([^)]+\))?!?: \S/.exec(title)?.[1];
 	if (!type) return ["title must be a Conventional Commit, e.g. feat(P1-2): ..."];
 	const ids = claimed(title);
-	if (!ids.length && ["feat", "fix", "refactor", "perf"].includes(type)) return [`${type} must claim a task: ${type}(P1-2): ...`];
+	if (!ids.length && ["feat", "fix", "refactor", "perf", "revert"].includes(type)) return [`${type} must claim a task: ${type}(P1-2): ...`];
 	return ids.filter((id) => !plan.tasks.some((task) => task.id === id)).map((id) => `${id} is not in docs/plan.json`);
 }
 
@@ -79,6 +79,59 @@ export function nextTasks(plan, openTitles) {
 		human: unblocked.filter((task) => task.owner),
 		blocked: open.filter((task) => !unblocked.includes(task)),
 	};
+}
+
+const DAY = 24 * 60 * 60 * 1000;
+/** Provisional until Phase 1 gives real samples. Completion needs no number: check holds a phase open until its exits are met. */
+const TARGETS = { medianHours: 24, quality: 0.9 };
+
+/**
+ * Efficiency, quality and completion, from the plan and the merged PRs alone. Each covers for the others: splitting
+ * tasks raises the count but meets no exit, and rushing them shows up as rework.
+ */
+export function measures(plan, prs, now) {
+	const merged = prs
+		.filter((pr) => pr.merged_at && claimed(pr.title).length)
+		.map((pr) => ({ title: pr.title, tasks: claimed(pr.title), at: Date.parse(pr.merged_at), took: Date.parse(pr.merged_at) - Date.parse(pr.created_at) }))
+		.sort((a, b) => a.at - b.at);
+	const first = new Map();
+	const reworked = new Set();
+	for (const pr of merged)
+		for (const id of pr.tasks) {
+			if (!first.has(id)) first.set(id, pr.at);
+			else if (/^(fix|revert)\(/.test(pr.title)) reworked.add(id);
+		}
+	const done = plan.tasks.filter((task) => task.done && first.has(task.id)).map((task) => task.id);
+	const recent = merged.filter((pr) => pr.at > now - 7 * DAY).map((pr) => pr.took).sort((a, b) => a - b);
+	const middle = recent.length >> 1;
+	const exits = plan.exits.filter((exit) => exit.phase <= plan.phase);
+	return {
+		medianHours: recent.length ? (recent.length % 2 ? recent[middle] : (recent[middle - 1] + recent[middle]) / 2) / 3_600_000 : undefined,
+		mergedPrs: recent.length,
+		finished: done.filter((id) => first.get(id) > now - 7 * DAY).length,
+		done: done.length,
+		reworked: done.filter((id) => reworked.has(id)),
+		met: exits.filter((exit) => exit.met).length,
+		due: exits.length,
+		allMet: plan.exits.filter((exit) => exit.met).length,
+		all: plan.exits.length,
+		phase: plan.phase,
+	};
+}
+
+export function describeMeasures(m) {
+	const percent = (part, whole) => `${Math.round((100 * part) / whole)}% (${part}/${whole})`;
+	const miss = (missed) => (missed ? "  << below target" : "");
+	const right = m.done - m.reworked.length;
+	return [
+		m.mergedPrs
+			? `  efficiency  median ${m.medianHours.toFixed(1)}h from PR opened to merged, ${m.mergedPrs} PRs and ${m.finished} tasks in 7 days (target <= ${TARGETS.medianHours}h)${miss(m.medianHours > TARGETS.medianHours)}`
+			: "  efficiency  no sample: nothing merged in 7 days",
+		m.done
+			? `  quality     ${percent(right, m.done)} of done tasks needed no later fix (target >= ${100 * TARGETS.quality}%)${m.reworked.length ? ` reworked: ${m.reworked.join(", ")}` : ""}${miss(right / m.done < TARGETS.quality)}`
+			: "  quality     no sample: no task done",
+		`  completion  ${percent(m.met, m.due)} of exits due by phase ${m.phase} are met, ${m.allMet}/${m.all} overall (target 100% to leave the phase)`,
+	];
 }
 
 /** Our own comments. The repository is public, so only its members' count, and the external seat cannot stand in for us. */
@@ -124,7 +177,7 @@ export function gate({ pr, checks, behind, comments: all, reviews, externalRevie
 		if (!["success", "skipped", "neutral"].includes(check.conclusion)) reasons.push(`CI ${check.name}: ${check.conclusion ?? check.status}`);
 	const review = verdict(comments, pr.head.sha);
 	if (review?.result !== "pass") reasons.push(review ? "review failed" : `no review verdict for ${pr.head.sha}`);
-	reasons.push(...externalReasons({ reviews, comments, reviewedAt: review?.at, now, externalReviewer }));
+	reasons.push(...externalReasons({ reviews, comments, reviewedAt: review?.result === "pass" ? review.at : undefined, now, externalReviewer }));
 	return reasons;
 }
 
@@ -132,10 +185,10 @@ function api(path) {
 	return JSON.parse(execFileSync("gh", ["api", path], { encoding: "utf8", maxBuffer: 1 << 26 }));
 }
 
-function pages(path) {
+function pages(path, query = "") {
 	const all = [];
 	for (let page = 1; ; page++) {
-		const items = api(`${path}?per_page=100&page=${page}`);
+		const items = api(`${path}?${query}per_page=100&page=${page}`);
 		all.push(...items);
 		if (items.length < 100) return all;
 	}
@@ -154,12 +207,13 @@ function main([command, ...args]) {
 	} else if (command === "title") {
 		if (!fail(checkTitle(args[0] ?? "", plan))) console.log("title ok");
 	} else if (command === "next") {
-		const prs = pages(`repos/${plan.repo}/pulls`).filter((pr) => claimed(pr.title).length);
+		const all = pages(`repos/${plan.repo}/pulls`, "state=all&");
+		const prs = all.filter((pr) => pr.state === "open" && claimed(pr.title).length);
 		// Where the external seat puts what it found after a merge, or outside any PR.
 		const opinions = api(`repos/${plan.repo}/issues?creator=${plan.externalReviewer}&per_page=100`).filter((issue) => !issue.pull_request);
 		const { ready, human, blocked } = nextTasks(plan, prs.map((pr) => pr.title));
 		const line = (task) => `  ${task.id} ${task.what}`;
-		console.log(`phase ${plan.phase}`);
+		console.log([`phase ${plan.phase}`, ...describeMeasures(measures(plan, all, Date.now()))].join("\n"));
 		console.log(["in flight:", ...prs.map((pr) => `  ${pr.title} ${pr.html_url} (updated ${pr.updated_at})`)].join("\n"));
 		console.log(["external opinions to answer first:", ...opinions.map((issue) => `  ${issue.title} ${issue.html_url}`)].join("\n"));
 		console.log(["ready:", ...ready.map(line)].join("\n"));

@@ -120,7 +120,7 @@ function quotes(text: string | undefined, quote: string): boolean {
 const KINDS: readonly unknown[] = ["preference", "fact", "state"] satisfies MemoryKind[];
 
 /** The kind, content and terms a reply gives a memory, or undefined when they are not usable. */
-function asMemory({ kind, content, terms }: Record<string, unknown>): Omit<NewMemory, "evidence"> | undefined {
+export function asMemory({ kind, content, terms }: Record<string, unknown>): Omit<NewMemory, "evidence"> | undefined {
 	if (!KINDS.includes(kind) || typeof content !== "string" || !content.trim()) return undefined;
 	return { kind: kind as MemoryKind, content: content.trim(), terms: Array.isArray(terms) ? terms.filter((term) => typeof term === "string") : [] };
 }

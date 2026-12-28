@@ -198,14 +198,16 @@ test("a freeze that is still waiting for a slow tool leaves alone what starts af
 	await harness.close(context);
 });
 
-test("a frozen suite refuses every call", async (t) => {
+test("a frozen suite refuses every call, whatever its level", async (t) => {
 	const home = temporary(t);
-	let seen = "";
-	const opened = await open(home, [calls("work", {}), answers((text) => (seen = text))], extensions(home));
+	const seen: string[] = [];
+	const answer = answers((text) => seen.push(text));
+	const opened = await open(home, [calls("work", {}), answer, calls("send", { to: "bob" }), answer], extensions(home));
 	await opened.governance.freeze(opened.harness, context);
-	await (await opened.go()).wait(context);
-	assert.match(seen, /POLICY_DENIED: Suite frozen/);
-	assert.deepEqual(lines(home, "work"), []);
+	for (const request of ["1", "2"]) await (await opened.go(request)).wait(context);
+	for (const text of seen) assert.match(text, /POLICY_DENIED: Suite frozen/);
+	assert.equal(seen.length, 2);
+	assert.deepEqual([lines(home, "work"), lines(home, "notified")], [[], []]);
 	await opened.harness.close(context);
 });
 
@@ -239,6 +241,34 @@ test("a switch set by hand stops everything at the next start, which tells what 
 	const { harness, governance } = await open(home, [], [...extensions(home), slow]);
 	assert.deepEqual(await governance.start(harness, context), { cancelled: [ann] });
 	assert.deepEqual(await governance.pending(harness, context), [bob]);
+	await harness.close(context);
+});
+
+test("a frozen start stops what was running before any of it runs again", async (t) => {
+	const home = temporary(t);
+	let asked = 0;
+	const counted: FauxResponseStep = (...args) => (asked++, (never as any)(...args));
+	const before = await open(home, [counted, counted], []);
+	const model = (await before.root.agent(context)).model!;
+	for (let count = 0; count < 2; count++) {
+		const conversation = await before.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model } }, context);
+		await conversation.submit({ type: "input", content: "go" }, context);
+	}
+	await eventually(() => asked === 2 || undefined);
+	writeFileSync(join(home, ".killswitch"), "");
+	await before.harness.close(context);
+
+	const { harness, governance } = await open(home, [counted, counted], []);
+	// One conversation takes longer to read than the other.
+	const read = harness.conversation.bind(harness);
+	let reads = 0;
+	harness.conversation = async (...args) => {
+		if (reads++ > 0) await new Promise((resolve) => setTimeout(resolve, 100));
+		return read(...args);
+	};
+	await governance.start(harness, context);
+	assert.equal(asked, 2);
+	assert.deepEqual((await harness.inspect(context)).tasks, []);
 	await harness.close(context);
 });
 

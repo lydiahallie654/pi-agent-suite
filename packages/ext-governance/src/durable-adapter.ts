@@ -9,6 +9,8 @@ import { bool, obj } from "@earendil-works/pi-schema";
 import { APPROVAL_TTL_MS, argsDigest, judge } from "./approval.ts";
 import { KillSwitch, toStop } from "./freeze.ts";
 
+const FROZEN = { block: "POLICY_DENIED: Suite frozen by kill switch" };
+
 const Approval = defineSignal({ name: "suite.approval", version: 1, schema: obj({ allow: bool() }) });
 
 /** What a person has to know to approve or deny one call. `taskId` and `key` name it in `decide()`. */
@@ -83,15 +85,15 @@ export function createGovernance({ home, notify, restoreSchedules }: GovernanceO
 			hook(ToolTask, {
 				// Runs again from the top on every wake and restart, so what must happen once is a memo.
 				beforeTool: async (call, api, context) => {
+					const agent = await api.agent(context);
+					const tool = [...agent.tools, ...agent.callable].find(({ name }) => name === call.name) as (ToolRegistration & Partial<External<unknown>>) | undefined;
+					if (tool?.level === undefined) return killSwitch.on ? FROZEN : undefined;
+
 					const key = argsDigest(call.arguments);
 					const answer = await api.readSignal(Approval, key, context);
 					const asked = await api.memo<Question>(questionMemo(key), context);
 					// A restart, too, brings a waiting call back here: it goes on waiting.
-					if (killSwitch.on) return asked && !answer ? wait(key, asked) : { block: "POLICY_DENIED: Suite frozen by kill switch" };
-
-					const agent = await api.agent(context);
-					const tool = [...agent.tools, ...agent.callable].find(({ name }) => name === call.name) as (ToolRegistration & Partial<External<unknown>>) | undefined;
-					if (tool?.level === undefined) return undefined;
+					if (killSwitch.on) return asked && !answer ? wait(key, asked) : FROZEN;
 
 					const verdict = judge(answer);
 					if (verdict === "allow") return undefined;
@@ -153,13 +155,15 @@ async function stopAll(harness: Harness, context: Context, killSwitch: KillSwitc
 		const { tasks } = await harness.inspect(context);
 		const { conversations, background } = toStop(tasks.map(({ record }) => record), new Set(tasks.flatMap((task) => requestOf(task)?.taskId ?? [])));
 		if (conversations.size + background.size === 0) return;
+		const handles = await Promise.all(Array.from(conversations, (id) => harness.conversation(id, context)));
+		// All at once: after a restart, the first abort sets everything going again that is not marked by then.
 		await Promise.all([
-			...Array.from(conversations, async (id) => (await harness.conversation(id, context))!.abort(context)),
 			// Aborting a conversation leaves its background tasks running.
 			...Array.from(background, async (id) => {
 				await harness.abortTask(id, context);
 				await harness.waitForTask(id, context);
 			}),
+			...handles.map((conversation) => conversation!.abort(context)),
 		]);
 		// Should something not stop after all, this loop must not starve the process of the thaw.
 		await setImmediate();

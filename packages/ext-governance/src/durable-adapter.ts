@@ -51,7 +51,7 @@ export type GovernanceOptions = {
 	 * timeout: until this settles, the call cannot be stopped.
 	 */
 	readonly notify: (request: ApprovalRequest) => Promise<boolean>;
-	/** Create the scheduled tasks that are missing. None that is there when this is called is still being stopped. */
+	/** Create the scheduled tasks that are missing. None that is there when this is called is still being stopped, and no other call of this runs. */
 	readonly restoreSchedules: (harness: Harness, context: Context) => Promise<void>;
 };
 
@@ -125,20 +125,35 @@ export function createGovernance({ home, notify, restoreSchedules }: GovernanceO
 
 	const pending: Governance["pending"] = async (harness, context) => (await harness.inspect(context)).tasks.flatMap((task) => requestOf(task) ?? []);
 
+	// Those that a freeze, thawed before it was done, must not call `cancelled`: they may have gone out.
+	const answered = new Set<TaskId>();
+	const decide: Governance["decide"] = async (harness, { taskId, key, allow }, context) => {
+		if (killSwitch.on) return "frozen";
+		const result = await harness.signal(taskId, Approval, key, { allow }, context);
+		if (result === "delivered") answered.add(taskId);
+		return result;
+	};
+
 	const freeze: Governance["freeze"] = async (harness, context) => {
 		killSwitch.set();
 		const before = await pending(harness, context);
 		await stopAll(harness, context, killSwitch);
+		// What a thaw just before was still creating.
+		await restoring.catch(() => {});
+		await stopAll(harness, context, killSwitch);
 		const left = new Set((await pending(harness, context)).map(({ taskId }) => taskId));
-		return { cancelled: before.filter(({ taskId }) => !left.has(taskId)) };
+		return { cancelled: before.filter(({ taskId }) => !left.has(taskId) && !answered.has(taskId)) };
 	};
 
-	const restore = async (harness: Harness, context: Context) => {
-		const stopping = (await harness.inspect(context)).tasks.filter(({ record }) => record.background && record.abortRequested);
-		await Promise.all(stopping.map(({ record }) => harness.waitForTask(record.id, context)));
-		// Frozen again meanwhile: the next thaw does it.
-		if (!killSwitch.on) await restoreSchedules(harness, context);
-	};
+	// One at a time: `restoreSchedules` looks for what is missing, and then creates it.
+	let restoring = Promise.resolve();
+	const restore = (harness: Harness, context: Context) =>
+		(restoring = restoring.catch(() => {}).then(async () => {
+			const stopping = (await harness.inspect(context)).tasks.filter(({ record }) => record.background && record.abortRequested);
+			await Promise.all(stopping.map(({ record }) => harness.waitForTask(record.id, context)));
+			// Frozen again meanwhile: the next thaw does it.
+			if (!killSwitch.on) await restoreSchedules(harness, context);
+		}));
 
 	return {
 		extension,
@@ -154,7 +169,7 @@ export function createGovernance({ home, notify, restoreSchedules }: GovernanceO
 			await restore(harness, context);
 		},
 		pending,
-		decide: async (harness, { taskId, key, allow }, context) => (killSwitch.on ? "frozen" : harness.signal(taskId, Approval, key, { allow }, context)),
+		decide,
 	};
 }
 

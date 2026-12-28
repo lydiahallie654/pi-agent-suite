@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import type { FauxResponseStep } from "@earendil-works/pi-ai/providers/faux";
 import { defineExtension, defineTask, defineTool, hook, SubmissionSettled, ToolTask } from "@earendil-works/pi-durable";
-import type { ConversationId } from "@earendil-works/pi-durable";
+import type { ConversationId, TaskId } from "@earendil-works/pi-durable";
 import type { ApprovalRequest } from "./index.ts";
 import { temporary, test } from "./test-case.ts";
 import { answers, append, calls, context, eventually, lines, open, sendTool, waiting } from "./test-harness.ts";
@@ -38,15 +38,16 @@ const Background = defineTask<{ what: "work" | "schedule"; above?: number }, { p
 	},
 });
 
-/** Delegated work: tells `to` when the conversation that it waits for has ended. */
-const Reporter = defineTask<{ to: ConversationId }, { phase: "wait" } | { phase: "report" }, null>({
+/** Delegated work: tells `to` when the conversation that it waits for has ended. `next` waits for that one. */
+const Reporter = defineTask<{ to: ConversationId; next?: TaskId }, { phase: "wait" } | { phase: "report" }, null>({
 	name: "test.reporter",
 	version: 1,
 	initial: () => ({ phase: "wait" }),
 	phases: {
 		wait: (_task, runtime, ctx) => runtime.commit(() => ({ status: "sleeping", signals: [SubmissionSettled.key("ended")], checkpoint: { phase: "report" } }), ctx),
 		report: async (task, runtime, ctx) => {
-			await (await runtime.conversation(task.input.to, ctx))!.submit({ type: "input", content: "it ended", requestId: `report:${task.id}` }, ctx);
+			const { to, next } = task.input;
+			await (await runtime.conversation(to, ctx))!.submit({ type: "input", content: "it ended", requestId: `report:${task.id}`, ...(next && { notify: { taskId: next, key: "ended" } }) }, ctx);
 			await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), ctx);
 		},
 	},
@@ -75,13 +76,13 @@ const extensions = (home: string) => [
 ];
 
 /** Asks for approval, and works meanwhile. */
-const both = fauxAssistantMessage([...(calls("work", {}) as any).content, ...(calls("send", { to: "ann" }) as any).content], { stopReason: "toolUse" });
+const both = (work = "work") => fauxAssistantMessage([...(calls(work, {}) as any).content, ...(calls("send", { to: "ann" }) as any).content], { stopReason: "toolUse" });
 
 test("a freeze stops what runs, and keeps the calls that only wait for approval", async (t) => {
 	const home = temporary(t);
 	// One conversation at a time takes its answers from this list.
 	const script = calls("codemode", { code: `// @options: {"timeout_ms": 3600000}\nawait tools.send({ to: "bob" });` });
-	const opened = await open(home, [script, both, never, failure], extensions(home));
+	const opened = await open(home, [script, both(), never, failure], extensions(home));
 	const { harness, governance, root } = opened;
 	const more = async () => {
 		const conversation = await harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: (await root.agent(context)).model! } }, context);
@@ -149,12 +150,17 @@ test("a freeze tells everything to stop before it waits for anything to stop", a
 		await root.commit((tx) => tx.createTask(Holding, {}, { ownership: { kind: "conversation" }, background: true }), context);
 	}
 	await eventually(() => lines(home, "held")[3]);
+	// A thaw, too, may be waiting for something to stop.
+	const slow = (await harness.inspect(context)).tasks.find(({ record }) => record.kind === "test.holding")!.record.id;
+	const aborting = harness.abortTask(slow, context);
+	await eventually(() => told === 1 || undefined);
+	const thawing = governance.unfreeze(harness, context);
 
 	const freezing = governance.freeze(harness, context);
 	assert.equal(governance.isFrozen(), true, "on disk before anything else happens");
 	await eventually(() => told === 4 || undefined);
 	release();
-	await freezing;
+	await Promise.all([freezing, thawing, aborting]);
 	assert.deepEqual((await harness.inspect(context)).tasks, []);
 	await harness.close(context);
 });
@@ -221,12 +227,14 @@ test("a freeze cancels a script whose call the user is just being told of, and s
 	await harness.close(context);
 });
 
-test("a freeze also stops what the stopping itself starts", async (t) => {
+test("a freeze also stops what the stopping itself starts, and what stopping that starts", async (t) => {
 	const home = temporary(t);
-	const { harness, governance, root } = await open(home, [calls("work", {}), never], extensions(home));
-	const child = await harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: (await root.agent(context)).model! } }, context);
-	const reporter = await root.commit((tx) => tx.createTask(Reporter, { to: root.id }, { ownership: { kind: "conversation" }, background: true }), context);
-	await child.submit({ type: "input", content: "go", notify: { taskId: reporter, key: "ended" } }, context);
+	const { harness, governance, root } = await open(home, [calls("work", {}), never, never], extensions(home));
+	const create = async () => harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: (await root.agent(context)).model! } }, context);
+	const [first, second] = [await create(), await create()];
+	const report = (input: { to: ConversationId; next?: TaskId }) => root.commit((tx) => tx.createTask(Reporter, input, { ownership: { kind: "conversation" }, background: true }), context);
+	const reporter = await report({ to: second.id, next: await report({ to: root.id }) });
+	await first.submit({ type: "input", content: "go", notify: { taskId: reporter, key: "ended" } }, context);
 	await eventually(() => lines(home, "work")[0]);
 
 	await governance.freeze(harness, context);
@@ -253,24 +261,51 @@ test("a freeze keeps the call of a conversation that delegated work reports to",
 	await harness.close(context);
 });
 
-test("a freeze that is still waiting for a slow tool leaves alone what starts after the thaw", async (t) => {
-	const home = temporary(t);
+/** Bob's call only waits; next to ann's, a tool takes until `finish` to stop. A freeze is thawed meanwhile. */
+async function thawedEarly(home: string, model: FauxResponseStep[], tools = extensions(home)) {
 	let finish = () => {};
 	const slow = defineTool({ name: "slow", description: "Ignore being stopped", parameters: { type: "object" }, execute: () => new Promise<{}>((resolve) => (finish = () => resolve({}))) });
-	const { harness, governance, root } = await open(home, [calls("slow", {}), calls("work", {})], [...extensions(home), defineExtension({ name: "slowly", tools: [slow] })]);
-	await root.submit({ type: "input", content: "go" }, context);
-	const running = async (count: number) => eventually(async () => (await harness.inspect(context)).tasks.filter(({ record }) => record.kind === "pi.tool" && record.state.status === "running").length === count || undefined);
-	await running(1);
+	const opened = await open(home, [calls("send", { to: "bob" }), both("slow"), ...model], [...tools, defineExtension({ name: "slowly", tools: [slow] })]);
+	const { harness, governance, root } = opened;
+	const more = async () => {
+		const conversation = await harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: (await root.agent(context)).model! } }, context);
+		await conversation.submit({ type: "input", content: "go" }, context);
+		return conversation;
+	};
+	const submission = await opened.go();
+	const bob = await waiting(opened);
+	await more();
+	const ann = await eventually(async () => (await governance.pending(harness, context)).find(({ key }) => key !== bob.key));
 	const freezing = governance.freeze(harness, context);
-	await eventually(async () => (await harness.inspect(context)).tasks.some(({ record }) => record.abortRequested) || undefined);
+	await eventually(async () => (await harness.getTask(ann.taskId, context))!.state.status === "terminal" || undefined);
 	await governance.unfreeze(harness, context);
-	const other = await harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: (await root.agent(context)).model! } }, context);
-	await other.submit({ type: "input", content: "go" }, context);
+	return { harness, governance, more, submission, bob, ann, freezing, finish };
+}
+
+test("a freeze that is still waiting for a slow tool leaves alone what starts or is approved after the thaw", async (t) => {
+	const home = temporary(t);
+	const { harness, governance, more, submission, bob, ann, freezing, finish } = await thawedEarly(home, [calls("work", {}), answers()]);
+	const other = await more();
 	await eventually(() => lines(home, "work")[0]);
+	assert.equal(await governance.decide(harness, { ...bob, allow: true }, context), "delivered");
+	await submission.wait(context);
+	assert.equal(await governance.decide(harness, { ...ann, allow: true }, context), "closed");
 	finish();
-	await freezing;
-	assert.deepEqual(lines(home, "work"), ["started"]);
+	assert.deepEqual(await freezing, { cancelled: [ann] });
+	assert.deepEqual([lines(home, "work"), lines(home, "sent")], [["started"], ["bob"]]);
 	await other.abort(context);
+	await harness.close(context);
+});
+
+test("a call that was sent between two freezes was not cancelled by either", async (t) => {
+	const home = temporary(t);
+	const { harness, governance, bob, ann, freezing, finish } = await thawedEarly(home, [], [defineExtension({ name: "sending", tools: [sendTool(home, { then: stopped })] })]);
+	await governance.decide(harness, { ...bob, allow: true }, context);
+	await eventually(() => lines(home, "sent")[0]);
+	const again = governance.freeze(harness, context);
+	await eventually(async () => (await harness.getTask(bob.taskId, context))!.state.status === "terminal" || undefined);
+	finish();
+	assert.deepEqual(await Promise.all([freezing, again]), [{ cancelled: [ann] }, { cancelled: [] }]);
 	await harness.close(context);
 });
 
@@ -303,7 +338,7 @@ test("an approval that arrives just before the freeze does not let the call thro
 
 test("a switch set by hand stops everything at the next start, which tells what it cancelled", async (t) => {
 	const home = temporary(t);
-	const before = await open(home, [calls("send", { to: "bob" }), both], extensions(home));
+	const before = await open(home, [calls("send", { to: "bob" }), both()], extensions(home));
 	await before.go();
 	const bob = await waiting(before);
 	const other = await before.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: (await before.root.agent(context)).model! } }, context);
@@ -377,8 +412,9 @@ test("a call that waits for approval outlives a restart while frozen, and can be
 async function scheduled(home: string, slowness = 0) {
 	const opened = await open(home, [], extensions(home), {
 		restoreSchedules: async (harness) => {
-			await new Promise((resolve) => setTimeout(resolve, slowness));
+			append(home, "restored", "schedules");
 			const live = (await harness.inspect(context)).tasks.some(({ record }) => record.kind === "test.background");
+			await new Promise((resolve) => setTimeout(resolve, slowness));
 			if (!live) await (await harness.root(context)).commit((tx) => tx.createTask(Background, { what: "work" }, { ownership: { kind: "conversation" }, background: true }), context);
 		},
 	});
@@ -406,17 +442,51 @@ test("a thaw brings back a schedule that was still stopping", async (t) => {
 
 test("a thaw that is overtaken by the next freeze leaves the schedules to the next thaw", async (t) => {
 	const home = temporary(t);
-	const { harness, governance, start, schedules, running } = await scheduled(home, 100);
+	const { harness, governance, start, schedules, running } = await scheduled(home);
 	await start();
 	await running();
 	const freezing = governance.freeze(harness, context);
 	await eventually(async () => (await schedules()).some(({ stopping }) => stopping) || undefined);
 	const thawing = governance.unfreeze(harness, context);
 	await Promise.all([governance.freeze(harness, context), freezing, thawing]);
-	await new Promise((resolve) => setTimeout(resolve, 200));
-	assert.deepEqual(await schedules(), []);
+	assert.deepEqual([await schedules(), lines(home, "restored").length], [[], 1]);
 	await governance.unfreeze(harness, context);
 	await running();
+	await harness.close(context);
+});
+
+test("a freeze while a thaw puts the schedules back stops them too", async (t) => {
+	const home = temporary(t);
+	const { harness, governance, schedules } = await scheduled(home, 100);
+	const thawing = governance.unfreeze(harness, context);
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	await governance.freeze(harness, context);
+	assert.deepEqual(await schedules(), []);
+	await thawing;
+	assert.deepEqual(await schedules(), []);
+	await harness.close(context);
+});
+
+test("thaws that overlap put each schedule back once", async (t) => {
+	const home = temporary(t);
+	const { harness, governance, start, schedules, running } = await scheduled(home, 20);
+	await start();
+	await running();
+	const freezing = governance.freeze(harness, context);
+	await eventually(async () => (await schedules()).some(({ stopping }) => stopping) || undefined);
+	await Promise.all([governance.unfreeze(harness, context), governance.unfreeze(harness, context), freezing]);
+	assert.equal((await schedules()).length, 1);
+	await harness.close(context);
+});
+
+test("a thaw that fails to put the schedules back keeps neither the next freeze nor the next thaw from working", async (t) => {
+	const home = temporary(t);
+	let attempts = 0;
+	const { harness, governance } = await open(home, [], [], { restoreSchedules: async () => { if (attempts++ === 0) throw new Error("disk full"); } });
+	await assert.rejects(governance.unfreeze(harness, context), /disk full/);
+	await governance.freeze(harness, context);
+	await governance.unfreeze(harness, context);
+	assert.equal(attempts, 2);
 	await harness.close(context);
 });
 

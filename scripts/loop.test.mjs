@@ -52,6 +52,8 @@ test("next offers only unblocked, unclaimed work", () => {
 	assert.deepEqual([ids(free.ready), ids(free.human), ids(free.blocked)], [["P1-2"], ["P1-4"], ["P1-3"]]);
 	assert.deepEqual(ids(nextTasks(plan(), ["feat(P1-2): x"]).ready), []);
 	assert.deepEqual(ids(nextTasks(plan(), ["docs: mention P1-2"]).ready), ["P1-2"]);
+	assert.deepEqual(ids(nextTasks(plan({ phase: 2 }), []).ready), ["P1-2"], "work left over from an earlier phase stays visible");
+	assert.deepEqual(ids(nextTasks(plan({ phase: 0 }), []).ready), []);
 });
 
 test("a title that changes behaviour claims a known task", () => {

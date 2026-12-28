@@ -67,11 +67,11 @@ export function checkTitle(title, plan) {
 	return ids.filter((id) => !plan.tasks.some((task) => task.id === id)).map((id) => `${id} is not in docs/plan.json`);
 }
 
-/** Tasks of the current phase that are not done, split by what stands in their way. */
+/** Tasks up to the current phase that are not done, split by what stands in their way. */
 export function nextTasks(plan, openTitles) {
 	const done = new Set(plan.tasks.filter((task) => task.done).map((task) => task.id));
 	const inFlight = new Set(openTitles.flatMap(claimed));
-	const open = plan.tasks.filter((task) => task.phase === plan.phase && !task.done && !inFlight.has(task.id));
+	const open = plan.tasks.filter((task) => task.phase <= plan.phase && !task.done && !inFlight.has(task.id));
 	const unblocked = open.filter((task) => (task.needs ?? []).every((id) => done.has(id)));
 	return {
 		ready: unblocked.filter((task) => !task.owner),

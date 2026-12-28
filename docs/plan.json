@@ -29,7 +29,7 @@
 		{ "id": "P1-4", "phase": 1, "what": "memory-core Dream：确定性去重，模型合并退役，每批一个事务并记录进度，中断后续跑不重复合并，preview/undo", "exits": ["A1", "A2"], "needs": ["P1-2"] },
 		{ "id": "P1-5", "phase": 1, "what": "memory-core Habits：由宿主计数，从跨会话的重复证据得出，随 Dream 更新", "exits": ["A1"], "needs": ["P1-4"] },
 		{ "id": "P1-6", "phase": 1, "what": "memory-core 阶段验收：A1 的端到端测试；A2 用真实子进程在合并途中 SIGKILL，重启的子进程作为宿主在启动时调用 dream()，从断点跑完；open() 不起后台任务，不引入 pi-durable，常驻进程里的自动续跑由 P2-7 验收", "exits": ["A1", "A2"], "needs": ["P1-3", "P1-5"] },
-		{ "id": "P2-1", "phase": 1, "what": "ext-governance 分级与休眠审批：建 packages/ext-governance；L0/L1 放行，L2/L3 休眠等审批，以参数摘要为 key，重启不重复推送、不改截止时间，推送失败照常休眠；真实子进程 SIGKILL 测审批恢复（含 Code Mode 脚本）与外部操作发出后崩溃", "exits": ["A3", "A5"] },
+		{ "id": "P2-1", "phase": 1, "what": "ext-governance 分级与休眠审批：建 packages/ext-governance；L0/L1 放行，L2/L3 休眠等审批，以参数摘要为 key，重启不重复推送、不改截止时间，推送失败照常休眠；真实子进程 SIGKILL 测审批恢复（含 Code Mode 脚本）与外部操作发出后崩溃", "exits": ["A3", "A5"], "done": true },
 		{ "id": "P2-2", "phase": 1, "what": "ext-governance 急停：FREEZE 先落盘；中止运行中的工具、生成与 background 任务，只在等审批的会话不中止；解冻与启动时补建缺失的定时任务", "exits": ["A6"], "needs": ["P2-1"] },
 		{ "id": "P2-3", "phase": 1, "what": "ext-governance Vault 与 SecretRedactor：模型只见凭据句柄，执行边界才解密，工具输出兜底扫除明文；用第一个 L2/L3 工具（发邮件）打通，测试连本地假 SMTP", "exits": ["A7"], "needs": ["P2-1"] },
 		{ "id": "P2-4", "phase": 1, "what": "agent-daemon 骨架：建 apps/agent-daemon；Harness + Node SQLite，读 suite.yaml，重启后续跑，扩展可裁剪且 ext-governance 最后安装；systemd 只交付 unit 文件，不做安装", "exits": ["A7"] },

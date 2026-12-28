@@ -2,6 +2,9 @@
 	"name": "pi-agent-suite",
 	"private": true,
 	"type": "module",
+	"workspaces": [
+		"packages/*"
+	],
 	"engines": {
 		"node": ">=22.19"
 	},

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { Api, Model, Usage } from "@earendil-works/pi-ai";
-import { dream, explain, learn, MemoryStore, preview, type MemoryHost, type MemoryKind } from "./index.ts";
+import { dream, explain, learn, MemoryStore, preview, recall, type MemoryHost, type MemoryKind } from "./index.ts";
 
 const usage: Usage = { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 const never = new AbortController().signal;
@@ -38,6 +38,7 @@ function host(reply: (groups: Record_[][]) => unknown, allow = () => true): Memo
 		complete: async (_model, _prompt, input) => {
 			const groups = (JSON.parse(input) as { groups: { records: Record_[] }[] }).groups.map(({ records }) => records);
 			asked.push(groups.map((group) => group.map((record) => record.content)));
+			assert.ok(asked.length < 20, "asks without end");
 			const operations = reply(groups);
 			return { text: typeof operations === "string" ? operations : JSON.stringify({ operations }), usage };
 		},
@@ -49,7 +50,7 @@ const contents = (store: MemoryStore) => ({ ...store.export(), dreams: [] });
 
 const commit = ["提交信息", "commit message", "git"];
 const deploy = ["部署", "deploy"];
-const mergeAll = (content: string) => (groups: Record_[][]) => groups.map((group) => ({ merge: group.map(({ id }) => id), kind: "preference", content, terms: commit }));
+const mergeAll = (content: string) => (groups: Record_[][]) => groups.map((group) => ({ merge: group.map(({ id }) => id), kind: "preference", content }));
 
 test("what says the same to the letter becomes one memory with all the evidence, without a model", async (t) => {
 	const { store, add } = empty(t);
@@ -75,7 +76,7 @@ test("related memories are merged or retired as the model says, unrelated ones a
 	const model = host(([first, second]) => {
 		assert.deepEqual(second!.map(({ said }) => said), ["2026-12-03", "2026-12-04"]);
 		return [
-			{ merge: first!.map(({ id }) => id), kind: "preference", content: "提交信息写英文，一句话说清为什么", terms: commit },
+			{ merge: first!.map(({ id }) => id), kind: "preference", content: "提交信息写英文，一句话说清为什么" },
 			{ retire: second![0]!.id, by: second![1]!.id },
 		];
 	});
@@ -96,11 +97,13 @@ test("operations that do not hold are left out, and the others are carried out",
 	const { store, add } = empty(t);
 	const [a, b, c] = [add("提交信息写英文", commit), add("提交信息用一句话", commit), add("提交信息带 issue 号", commit)];
 	const other = add("女儿周三上钢琴课");
-	const merged = { kind: "preference", content: "提交信息写英文，用一句话", terms: commit };
+	const [docker] = [add("部署用 Docker", deploy), add("部署用 docker compose", deploy)];
+	const merged = { kind: "preference", content: "提交信息写英文，用一句话" };
 	const result = await dream(store, host(() => [
 		{ retire: c, by: a }, // said later than what is to replace it
 		{ retire: a, by: a },
 		{ retire: a, by: other },
+		{ retire: a, by: docker }, // shown, but in another group
 		{ retire: a },
 		{ ...merged, merge: [a] },
 		{ ...merged, merge: [a, 99] },
@@ -108,8 +111,8 @@ test("operations that do not hold are left out, and the others are carried out",
 		{ ...merged, merge: [a, b] },
 		{ ...merged, merge: [b, c] }, // b is gone by now
 	]), never);
-	assert.deepEqual([result?.merged, result?.retired, result?.dropped], [1, 0, 8]);
-	assert.deepEqual(active(store), ["提交信息带 issue 号", "女儿周三上钢琴课", "提交信息写英文，用一句话"]);
+	assert.deepEqual([result?.merged, result?.retired, result?.dropped], [1, 0, 9]);
+	assert.deepEqual(active(store), ["提交信息带 issue 号", "女儿周三上钢琴课", "部署用 Docker", "部署用 docker compose", "提交信息写英文，用一句话"]);
 });
 
 test("undo brings back exactly what was there before the Dream, and the next one does not do it again", async (t) => {
@@ -137,17 +140,26 @@ test("undo brings back exactly what was there before the Dream, and the next one
 });
 
 test("undo reaches back through several merges of one Dream", async (t) => {
-	const { store, add } = empty(t);
-	// One more than a group holds, so it is merged with what came out of the others.
-	for (let i = 0; i < 9; i++) add(`提交信息写英文 ${i}`, commit);
-	const before = contents(store);
-	const model = host(mergeAll("提交信息写英文"));
-	const { id } = (await dream(store, model, never))!;
-	assert.equal(model.asked.length, 2);
+	const nine = async () => {
+		const { store, add } = empty(t);
+		// One more than a group holds, so it is merged with what came out of the others.
+		for (let i = 0; i < 9; i++) add(`提交信息写英文 ${i}`, commit);
+		const before = contents(store);
+		const model = host(mergeAll("提交信息写英文"));
+		const { id } = (await dream(store, model, never))!;
+		assert.equal(model.asked.length, 2);
+		return { store, add, before, id };
+	};
+	const { store, before, id } = await nine();
 	assert.deepEqual(active(store), ["提交信息写英文"]);
-	assert.equal(store.evidence(store.search("提交信息", 1)[0]!.id).length, 9);
+	const [merged] = store.search("提交信息", 1);
+	assert.equal(store.evidence(merged!.id).length, 9);
 	assert.deepEqual(store.undoDream(id), { restored: 9, kept: 0 });
 	assert.deepEqual(contents(store), before);
+
+	const { store: corrected, add } = await nine();
+	corrected.retire(corrected.search("提交信息", 1)[0]!.id, add("提交信息写中文"));
+	assert.deepEqual(corrected.undoDream(1), { restored: 0, kept: 9 }, "what the Dream made on the way is not counted");
 });
 
 test("undo leaves alone what the user has corrected since, and learns again what they have said of the rest", async (t) => {
@@ -169,8 +181,95 @@ test("undo leaves alone what the user has corrected since, and learns again what
 	assert.deepEqual(store.toLearn(1_000, 8).map((message) => message.id), [again]);
 });
 
+test("a merged memory is recalled by all that recalled one of its parts", async (t) => {
+	const { store, add } = empty(t);
+	add("提交信息写英文", ["提交信息", "commit message"]);
+	add("提交信息用一句话说清为什么", ["提交信息", "git"]);
+	await dream(store, host(mergeAll("提交信息写英文，一句话")), never);
+	for (const request of ["写个提交信息", "a commit message for this", "git 怎么撤回"]) assert.deepEqual(recall(store, request).map(({ content }) => content), ["提交信息写英文，一句话"], request);
+});
+
+test("a Dream that a later one built on is undone after that one, and then exactly", async (t) => {
+	const { store, add } = empty(t);
+	add("提交信息写英文", commit);
+	add("提交信息用一句话", commit);
+	const before = contents(store);
+	await dream(store, host(mergeAll("提交信息写英文，一句话")), never);
+	const [merged] = store.search("提交信息", 1);
+
+	// The second retires something new for what the first made, or merges the two.
+	for (const second of ["retire", "merge"]) {
+		const latest = store.addMessage({ session: "s9", entry: second, at: START + 30 * DAY, text: "提交信息老规矩" });
+		store.learned([latest]);
+		const between = contents(store);
+		const extra = add(`提交信息写中文 ${second}`, commit);
+		store.addEvidence(merged!.id, { message: latest, quote: "提交信息老规矩" });
+		const { id } = (await dream(store, host((groups) => (second === "retire" ? [{ retire: extra, by: merged!.id }] : mergeAll("提交信息写英文，简短")(groups))), never))!;
+		assert.throws(() => store.undoDream(1), new RegExp(`undo Dream ${id} first`, "u"));
+		assert.equal(store.undoDream(id).kept, 0);
+		assert.ok(contents(store).memories.length > between.memories.length);
+	}
+	store.undoDream(1);
+	assert.deepEqual(contents(store).memories.slice(0, 2), before.memories);
+});
+
+test("undoing Dreams one after the other never asks for one that is undone already", async (t) => {
+	const { store, add } = empty(t);
+	add("提交信息写英文", commit);
+	add("提交信息用一句话", commit);
+	await dream(store, host(mergeAll("提交信息写英文，一句话")), never);
+	add("提交信息带 issue 号", commit);
+	await dream(store, host(mergeAll("提交信息写英文，一句话，带 issue 号")), never);
+	store.retire(store.search("提交信息", 1)[0]!.id, add("提交信息写中文"));
+	assert.deepEqual([store.undoDream(2), store.undoDream(1)], [{ restored: 0, kept: 2 }, { restored: 0, kept: 2 }]);
+	assert.deepEqual(active(store), ["提交信息写中文"]);
+});
+
+test("a Dream undone while the model thinks stops there, and learning then asks again", async (t) => {
+	const { store, add } = empty(t);
+	for (let i = 0; i < 30; i++) for (const rule of ["first", "second"]) add(`topic${i} ${rule}${i}`, [`topic${i}`, `subject${i}`]);
+	const before = contents(store);
+	let calls = 0;
+	const pairs = (groups: Record_[][]) => groups.map((group) => ({ merge: group.map(({ id }) => id), kind: "preference", content: `${group[0]!.content} and second` }));
+	const result = await dream(store, host((groups) => {
+		if (++calls === 2) store.undoDream(1);
+		return pairs(groups);
+	}), never);
+	assert.deepEqual([calls, result?.finished], [2, false]);
+	assert.deepEqual(contents(store), before);
+
+	// An earlier Dream undone meanwhile takes away what this one, or learning, was shown.
+	await dream(store, host(pairs), never);
+	const [made] = store.search("topic29", 1);
+	add("topic29 third29", ["topic29", "subject29"]);
+	const next = await dream(store, host((groups) => {
+		assert.ok(groups[0]!.some(({ id }) => id === made!.id));
+		store.undoDream(2);
+		return pairs(groups);
+	}), never);
+	assert.deepEqual([next?.id, next?.finished, next?.merged, next?.dropped], [3, true, 0, 1]);
+
+	const { store: other, add: say } = empty(t);
+	const parts = [say("提交信息写英文", commit), say("提交信息用英文", commit)];
+	await dream(other, host(mergeAll("提交信息写英文")), never);
+	const message = other.addMessage({ session: "s9", entry: "e1", at: START + 30 * DAY, text: "提交信息改成中文" });
+	const seen: number[][] = [];
+	await learn(other, {
+		models: [{ id: "first" } as Model<Api>],
+		allow: () => true,
+		complete: async (_model, _prompt, input) => {
+			seen.push((JSON.parse(input) as { records: Record_[] }).records.map(({ id }) => id));
+			if (seen.length === 1) other.undoDream(1);
+			return { text: JSON.stringify({ memories: [{ message, quote: "提交信息改成中文", kind: "preference", content: "提交信息写中文", replaces: seen.at(-1) }] }), usage };
+		},
+	}, never);
+	assert.deepEqual(seen.map((ids) => ids.sort()), [[3], parts]);
+	assert.deepEqual(active(other), ["提交信息写中文"]);
+});
+
 test("a Dream that was cut off goes on as the same Dream, without asking about the first batch again", async (t) => {
 	const { store, add } = empty(t);
+	const lone = add("回答用中文");
 	for (let i = 0; i < 30; i++) for (const rule of ["first", "second"]) add(`topic${i} ${rule}${i}`, [`topic${i}`, `subject${i}`]);
 	const before = contents(store);
 	let calls = 0;
@@ -179,13 +278,14 @@ test("a Dream that was cut off goes on as the same Dream, without asking about t
 		return groups.map((group) => ({ merge: group.map(({ id }) => id), kind: "preference", content: `${group[0]!.content} and second` }));
 	});
 	await assert.rejects(dream(store, model, never), /socket hang up/);
-	assert.equal(active(store).length, 40, "the first batch, 20 pairs, is settled");
+	assert.equal(active(store).length, 1 + 40, "the first batch, 20 pairs, is settled");
+	assert.ok(!store.untidied().some(({ id }) => id === lone), "one like no other is not looked at with every batch");
 	const held = await dream(store, host(() => [], () => false), never);
 	assert.deepEqual([held?.id, held?.finished], [1, false]);
 
 	const result = await dream(store, model, never);
 	assert.deepEqual([result?.id, result?.finished, result?.merged], [1, true, 10]);
-	assert.deepEqual(active(store).sort(), Array.from({ length: 30 }, (_, i) => `topic${i} first${i} and second`).sort());
+	assert.deepEqual(active(store).sort(), ["回答用中文", ...Array.from({ length: 30 }, (_, i) => `topic${i} first${i} and second`)].sort());
 	assert.deepEqual(model.asked[2], model.asked[1]);
 	assert.equal(new Set([...model.asked[0]!, ...model.asked[2]!].flat()).size, 60);
 	store.undoDream(1);

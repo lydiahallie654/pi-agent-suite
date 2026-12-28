@@ -32,6 +32,7 @@ function host(reply: (input: Input, model: string) => unknown, models = ["first"
 		allow,
 		complete: async (model, _prompt, input) => {
 			asked.push(model.id);
+			assert.ok(asked.length < 50, "asks without end");
 			const answer = reply(JSON.parse(input), model.id);
 			return { text: typeof answer === "string" ? answer : JSON.stringify({ memories: answer }), usage };
 		},

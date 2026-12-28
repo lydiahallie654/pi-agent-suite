@@ -90,8 +90,6 @@ export interface Memory {
 	/** Set once it no longer holds. It stays on record, out of search. */
 	retiredAt?: number;
 	replacedBy?: number;
-	/** The Dream that merged it from others. */
-	madeIn?: number;
 }
 
 export interface DreamRun {
@@ -213,6 +211,11 @@ export class MemoryStore {
 		return row && toMemory(row);
 	}
 
+	/** Whether there is such a memory and nothing has taken its place. */
+	inUse(id: number): boolean {
+		return !!this.db.prepare("SELECT 1 FROM memories WHERE id = ? AND retired_at IS NULL").get(id);
+	}
+
 	/** The messages a memory rests on, oldest first, each with the words quoted from it. */
 	evidence(id: number): (Message & Evidence)[] {
 		return this.db
@@ -314,33 +317,38 @@ export class MemoryStore {
 
 	/**
 	 * Take back what a Dream did: what it retired is in use again, and what it made is gone. Where the user has corrected
-	 * the result since, or a later Dream has merged it again, that part stays as it is and is counted in `kept`.
+	 * the result since, that part stays as it is and is counted in `kept`. Throws when a later Dream built on a result:
+	 * that one is to be undone first.
 	 */
 	undoDream(dream: number, now = Date.now()): { restored: number; kept: number } {
 		return this.transaction(() => {
 			const { changes } = this.db.prepare("UPDATE dreams SET undone_at = ?1, finished_at = ifnull(finished_at, ?1) WHERE id = ?2 AND undone_at IS NULL").run(now, dream);
 			if (!changes) throw new Error(`there is no Dream ${dream} to undo`);
+			const { later } = this.db
+				.prepare(
+					`WITH results AS (SELECT replaced_by FROM memories WHERE retired_in = ?1)
+					SELECT max(retired_in) AS later FROM memories JOIN dreams ON dreams.id = retired_in AND undone_at IS NULL
+					WHERE retired_in > ?1 AND (memories.id IN results OR replaced_by IN results)`,
+				)
+				.get(dream)!;
+			if (later) throw new Error(`Dream ${later} built on what Dream ${dream} did: undo Dream ${later} first`);
+
 			// Back from the results still in use to all that went into them, through several batches of the same Dream.
 			const undone = this.db
 				.prepare(
 					`WITH RECURSIVE undone (id) AS (
 						SELECT id FROM memories WHERE retired_in = ?1 AND replaced_by IN (SELECT id FROM memories WHERE retired_at IS NULL)
 						UNION SELECT memories.id FROM memories JOIN undone ON replaced_by = undone.id WHERE retired_in = ?1
-					) SELECT * FROM memories WHERE id IN undone`,
+					) SELECT * FROM memories WHERE id IN undone OR made_in = ?1 AND retired_at IS NULL`,
 				)
 				.all(dream);
-			const made = new Set(undone.filter((row) => row.made_in === dream).map((row) => row.id as number));
-			for (const row of undone) {
-				const result = this.db.prepare("SELECT id FROM memories WHERE id = ? AND made_in = ?").get(row.replaced_by as number, dream);
-				if (result) made.add(Number(result.id));
-			}
-			const restored = undone.filter((row) => !made.has(row.id as number)).map(toMemory);
+			const restored = undone.filter((row) => row.made_in !== dream).map(toMemory);
 			for (const { id, content, terms } of restored) {
 				this.db.prepare("UPDATE memories SET retired_at = NULL, replaced_by = NULL, retired_in = NULL WHERE id = ?").run(id);
 				this.index(id, content, terms);
 			}
-			this.forgetMade([...made], restored.map(({ id }) => id));
-			const { kept } = this.db.prepare("SELECT count(*) AS kept FROM memories WHERE retired_in = ?").get(dream)!;
+			this.forgetMade(undone.filter((row) => row.made_in === dream).map((row) => row.id as number), restored.map(({ id }) => id));
+			const { kept } = this.db.prepare("SELECT count(*) AS kept FROM memories WHERE retired_in = ?1 AND made_in IS NOT ?1").get(dream)!;
 			return { restored: restored.length, kept: Number(kept) };
 		});
 	}
@@ -386,6 +394,5 @@ function toMemory(row: Record<string, unknown>): Memory {
 		createdAt: row.created_at as number,
 		...(row.retired_at === null ? {} : { retiredAt: row.retired_at as number }),
 		...(row.replaced_by === null ? {} : { replacedBy: row.replaced_by as number }),
-		...(row.made_in === null ? {} : { madeIn: row.made_in as number }),
 	};
 }

@@ -51,7 +51,7 @@ async function flow(): Promise<void> {
 	// Dream, then a habit, then back to what there was.
 	const before = store.export();
 	const run = await dream(store, scripted(({ groups }) => ({
-		operations: [{ merge: groups[0].records.map((record: any) => record.id), kind: "preference", content: "提交信息写英文，一句话", terms: commit }],
+		operations: [{ merge: groups[0].records.map((record: any) => record.id), kind: "preference", content: "提交信息写英文，一句话" }],
 	})), never);
 	assert.deepEqual(recall(store, "提交信息怎么写").map(({ content }) => content), ["提交信息写英文，一句话"]);
 	const again = store.addMessage({ session: "s3", entry: "3.0", at: START + 20 * DAY, text: "提交信息老规矩" });

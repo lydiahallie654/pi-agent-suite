@@ -85,6 +85,8 @@ test("a request recalls what it names, in either language", (t) => {
 		"点点几岁了": "fish",
 		"ask the PM about this": "pm",
 		"CA 什么时候过期": "ca",
+		"AI 还剩多少预算": "ai",
+		"核对一下 SHA": "sha",
 		"写个 API 测试": "test",
 		"路由器重启了还是上不了网": "router",
 		"出行怎么安排": "travel",

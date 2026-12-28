@@ -119,13 +119,16 @@ export class MemoryStore {
 		return Number(this.db.prepare("SELECT id FROM messages WHERE session = ? AND entry = ?").get(session, entry)!.id);
 	}
 
-	/** The oldest messages not learned from yet, all of one session and no more than `bytes` together, but at least one. */
+	/**
+	 * The oldest messages not learned from yet, all of one session and no more than `bytes` together, but at least one.
+	 * One of a batch whose reply could not be read comes alone, so that it does not take the others along.
+	 */
 	toLearn(bytes: number): (Message & { id: number })[] {
 		return this.db
 			.prepare(
 				`WITH waiting AS (SELECT * FROM messages WHERE learned_at IS NULL AND bad_replies < ${MAX_BAD_REPLIES}),
-				batch AS (SELECT *, sum(octet_length(text)) OVER (ORDER BY id) AS bytes FROM waiting WHERE session = (SELECT session FROM waiting ORDER BY id LIMIT 1))
-				SELECT id, session, entry, at, text FROM batch WHERE bytes <= ? OR id = (SELECT min(id) FROM batch) ORDER BY id`,
+				batch AS (SELECT *, sum(octet_length(text)) OVER (ORDER BY id) AS bytes, max(bad_replies) OVER (ORDER BY id) AS bad FROM waiting WHERE session = (SELECT session FROM waiting ORDER BY id LIMIT 1))
+				SELECT id, session, entry, at, text FROM batch WHERE (bytes <= ? AND bad = 0) OR id = (SELECT min(id) FROM batch) ORDER BY id`,
 			)
 			.all(bytes) as unknown as (Message & { id: number })[];
 	}

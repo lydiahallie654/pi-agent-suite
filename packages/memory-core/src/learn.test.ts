@@ -156,6 +156,34 @@ test("a message no reply can be read for is passed over in the end, not asked ab
 	assert.equal(model.asked.length, 4);
 });
 
+test("a message no reply can be read for does not take the ones beside it along", async (t) => {
+	const store = empty(t);
+	const [poison] = say(store, "s1", "poison", "fine", "fine too");
+	const read: string[][] = [];
+	const model = host((input) => {
+		read.push(input.messages.map((message) => message.text));
+		return input.messages.some((message) => message.id === poison) ? "I cannot help with that" : [];
+	});
+	for (let i = 0; i < 3; i++) await assert.rejects(learn(store, model, never), UnreadableReply);
+	assert.equal((await learn(store, model, never)).messages, 2);
+	assert.deepEqual(read, [["poison", "fine", "fine too"], ["poison"], ["poison"], ["fine"], ["fine too"]]);
+});
+
+test("a record is shown for what a message is about, not for the everyday words they share", async (t) => {
+	const store = empty(t);
+	const [message] = say(store, "s1", "before");
+	const add = (content: string) => store.add({ kind: "fact", content, terms: [], evidence: [{ message: message!, quote: "before" }] });
+	for (const thing of ["garden", "car", "bike", "kitchen", "sofa", "lamp", "desk", "chair", "roof", "fence"]) add(`I would like to have it in the way that I have been doing it with the ${thing} for now`);
+	for (let i = 0; i < 40; i++) add(`Project ${i} uses library lib${i}`);
+	const backups = add("Backups run on Sunday");
+	store.learned([message!]);
+	say(store, "s2", "I have been thinking that I would like to have it in a way that is not what it has been for now: the backups should be on Friday, and that is what I would like to have with it");
+	await learn(store, host((input) => {
+		assert.equal(input.records[0]?.id, backups);
+		return [];
+	}), never);
+});
+
 test("an aborted call leaves the messages waiting", async (t) => {
 	const store = empty(t);
 	say(store, "s1", "hello");

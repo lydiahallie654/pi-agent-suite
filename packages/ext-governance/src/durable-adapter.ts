@@ -70,6 +70,10 @@ export type Governance = {
 	 * approval stay, except those `cancelled` with a conversation that was also busy with something else.
 	 */
 	freeze(harness: Harness, context: Context): Promise<{ readonly cancelled: ApprovalRequest[] }>;
+	/**
+	 * Show the user `pending()` again after it: a call whose `notify` failed, and that a restart met while frozen, is not
+	 * told again until the next restart.
+	 */
 	unfreeze(harness: Harness, context: Context): Promise<void>;
 	/** The calls that wait for a person. */
 	pending(harness: Harness, context: Context): Promise<ApprovalRequest[]>;

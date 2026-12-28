@@ -2,10 +2,13 @@ import assert from "node:assert/strict";
 import { fork, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
+import type { ToolResultMessage } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { startDaemon } from "./daemon.ts";
@@ -61,6 +64,26 @@ test("web_search exists only when suite.yaml asks for it, and then needs its key
 	assert.ok((await start(`${fauxYaml}search: tavily\n`)).includes("web_search"));
 });
 
+test("the model can read a long page to its end, whether it is one line or thousands", async (t) => {
+	const page = "长".repeat(30_000) + "x\n".repeat(15_000) + "end";
+	const server = createServer((_request, response) => void response.setHeader("content-type", "text/plain").end(page)).listen(0, "127.0.0.1");
+	t.after(() => server.close());
+	await once(server, "listening");
+	const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+	const read = (offset?: number) => fauxAssistantMessage([fauxToolCall("web_fetch", { url, ...(offset && { offset }) })], { stopReason: "toolUse" });
+	const { harness, root } = await startDaemon({ home: suiteHome(t, fauxYaml), models: fauxModels([read(), read(30_000), read(60_000), fauxAssistantMessage("done")]) });
+	t.after(() => harness.close(context));
+	await (await root.submit({ type: "input", content: "go" }, context)).wait(context);
+
+	const { items } = await root.entries({ order: "ascending" }, 50, undefined, context);
+	const results = items.filter((entry) => entry.kind === "pi.tool-result").map((entry) => (entry.model![0] as ToolResultMessage).content);
+	assert.deepEqual(results, [
+		[{ type: "text", text: `200 ${url}\n\n${"长".repeat(30_000)}\n\n[30003 more characters; read on with offset 30000]` }],
+		[{ type: "text", text: `200 ${url}\n\n${"x\n".repeat(15_000)}\n\n[3 more characters; read on with offset 60000]` }],
+		[{ type: "text", text: `200 ${url}\n\nend` }],
+	]);
+});
+
 test("a restart keeps the conversation and follows a changed model", async (t) => {
 	const home = suiteHome(t, fauxYaml);
 	const faux = fauxProvider({ models: [{ id: "faux-1" }, { id: "other" }] });
@@ -96,7 +119,7 @@ test("after SIGKILL in the middle of a tool call, a restart finishes the run and
 	assert.match(answer.json, /"answered"/);
 });
 
-test("after SIGKILL in the middle of a research, a restart finishes it and reports once", { timeout: 60_000 }, async (t) => {
+test("after SIGKILL in the middle of a research whose tool call had not settled, a restart finishes that research and reports once", { timeout: 60_000 }, async (t) => {
 	const entries = await killAndResume(t, "research");
 	assert.match(entries.at(-2)!.json, /found after the restart/);
 	assert.equal(entries.filter((entry) => entry.kind === "suite.research").length, 1);

@@ -95,6 +95,35 @@ for (const what of ["task", "conversation"] as const)
 		assert.match(JSON.stringify(last.model), /stopped before it finished/);
 	});
 
+// 急停停下所有任务和会话，先后不定；另一份调研的结论此时可能正排着队
+for (const first of ["task", "conversation"] as const)
+	test(`stopping a research does not start a run for findings already queued (${first} stopped first)`, { timeout: 20_000 }, async (t) => {
+		let release!: () => void;
+		const released = new Promise<void>((resolve) => (release = resolve));
+		let asked = 0;
+		const { harness, root, requests, task, transcript } = await start(t, async (...args) => (asked++ ? hang(...args) : (await released, fauxAssistantMessage("found"))));
+		await until(() => asked === 1);
+		await (await root.submit({ type: "input", content: "look it up" }, context)).wait(context);
+		await until(() => asked === 2);
+		await root.submit({ type: "input", content: "wait" }, context);
+		release();
+		await until(async () => (await harness.snapshot(InboxDoc, root.id, context))?.items.length);
+
+		const { id } = (await task())!;
+		const before = requests.length;
+		if (first === "conversation") await root.abort(context);
+		await harness.abortTask(id, context);
+		await harness.waitForTask(id, context);
+		if (first === "task") await root.abort(context);
+		await root.waitForIdle(context);
+		assert.equal(requests.length, before);
+
+		await (await root.submit({ type: "input", content: "hello" }, context)).wait(context);
+		const seen = JSON.stringify(requests.at(-1)!.messages);
+		assert.match(seen, /found/);
+		assert.match(seen, /stopped before it finished/);
+	});
+
 test("a research that fails says so", { timeout: 20_000 }, async (t) => {
 	const { task, transcript, root } = await start(t, () => fauxAssistantMessage("", { stopReason: "error", errorMessage: "invalid api key" }));
 	await until(async () => (await task()) === undefined);

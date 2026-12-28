@@ -11,13 +11,16 @@ const markdown = new TurndownService({ headingStyle: "atx", codeBlockStyle: "fen
 /** 一次请求连同读完正文最多一分钟，免得不会结束的响应一直占着工具 */
 const deadline = (context: Context) => AbortSignal.any([AbortSignal.timeout(60_000), ...(context.abortSignal ? [context.abortSignal] : [])]);
 
+/** 一次返回多少字符。pi-durable 按整行截断，压缩成一行的长页面会一个字都不剩，所以自己分段，并把它的上限放宽到碰不到 */
+const PAGE = 30_000;
+
 const webFetch = defineTool({
 	name: "web_fetch",
-	description: "Read a web page or a text resource at a URL. HTML is returned as Markdown.",
-	parameters: obj({ url: str({ description: "Absolute http(s) URL" }) }),
+	description: `Read a web page or a text resource at a URL. HTML is returned as Markdown. Returns ${PAGE} characters at a time; use offset to read on.`,
+	parameters: obj({ url: str({ description: "Absolute http(s) URL" }), offset: opt(int({ minimum: 0, description: "Characters to skip" })) }),
 	replay: "safe",
-	outputLimits: { retain: "head" },
-	execute: async ({ url }, _api, context) => {
+	outputLimits: { maxBytes: PAGE * 4, maxLines: PAGE * 2 },
+	execute: async ({ url, offset = 0 }, _api, context) => {
 		const response = await fetch(url, { signal: deadline(context) });
 		const type = response.headers.get("content-type") ?? "text/html";
 		if (!/^text\/|[/+](json|xml|javascript)\b/i.test(type)) {
@@ -26,7 +29,9 @@ const webFetch = defineTool({
 		}
 		const text = decode(await response.arrayBuffer(), type);
 		const body = /html/i.test(type) ? markdown.turndown(text) : text;
-		return { output: [{ type: "text", text: `${response.status} ${response.url}\n\n${body}` }], isError: !response.ok };
+		const end = offset + PAGE;
+		const more = body.length > end ? `\n\n[${body.length - end} more characters; read on with offset ${end}]` : "";
+		return { output: [{ type: "text", text: `${response.status} ${response.url}\n\n${body.slice(offset, end)}${more}` }], isError: !response.ok };
 	},
 });
 

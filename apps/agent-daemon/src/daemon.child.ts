@@ -6,6 +6,7 @@ import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { startDaemon } from "./daemon.ts";
+import { Research } from "./research.ts";
 
 const [scenario, mode, home] = process.argv.slice(2) as ["tool" | "research", "hang" | "resume", string];
 const call = scenario === "tool" ? fauxToolCall("bash", { command: "touch started; sleep 30" }) : fauxToolCall("research", { question: "What is Pi?" });
@@ -24,6 +25,12 @@ faux.setResponses(
 		return fauxAssistantMessage("answered");
 	}),
 );
+if (mode === "hang") {
+	// 停在最容易重复的时刻：调研任务已建，工具调用还没有结果，重启后会重跑
+	const [research] = Research.tools!;
+	const { execute } = research;
+	research.execute = async (...args) => (await execute(...args), new Promise<never>(() => {}));
+}
 const { harness, root } = await startDaemon({ home, models });
 
 if (mode === "hang") {

@@ -1,6 +1,6 @@
 // 委派调研：研究在自己的子会话里做，只带网页工具；做完把结论送回发起的会话。
 import type { Context } from "@earendil-works/chord/context";
-import { AssistantEntry, configure, type ConversationId, defineExtension, defineTask, defineTool, type EntryRecord, SubmissionSettled, type TaskRuntime } from "@earendil-works/pi-durable";
+import { AssistantEntry, configure, type ConversationId, defineExtension, defineTask, defineTool, type EntryRecord, LiveDoc, SubmissionSettled, type TaskRuntime } from "@earendil-works/pi-durable";
 import { obj, str } from "@earendil-works/pi-schema";
 import { WEB_TOOLS } from "./web.ts";
 
@@ -58,7 +58,10 @@ async function stopped(question: string, runtime: TaskRuntime<{ question: string
 	const parent = (await runtime.conversation(runtime.conversationId, context))!;
 	await runtime.commit(async (tx) => {
 		const content = message(question, "The research was stopped before it finished.");
-		await parent.admit(tx, { type: "write", entry: { kind: RESULT, model: [{ role: "user", content, timestamp: runtime.now() }] } });
+		const entry = { kind: RESULT, model: [{ role: "user" as const, content, timestamp: runtime.now() }] };
+		// 空闲时 admit 会顺带放入排队的结论并启动生成，所以直接追加
+		if ((await tx.doc(LiveDoc, parent.id)).run) await parent.admit(tx, { type: "write", entry });
+		else await tx.appendEntry(parent.id, entry);
 		return { status: "terminal", outcome: { status: "aborted" } };
 	}, context);
 }

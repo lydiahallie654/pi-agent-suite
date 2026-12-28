@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { createServer, type RequestListener } from "node:http";
 import type { AddressInfo } from "node:net";
 import { test, type TestContext } from "node:test";
-import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
+import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import type { ToolExecutionResult } from "@earendil-works/pi-durable";
 import { createWebTools } from "./web.ts";
 
@@ -14,7 +14,7 @@ async function serve(t: TestContext, listener: RequestListener) {
 	return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }
 
-async function call(tools: ReturnType<typeof createWebTools>, name: string, args: object) {
+async function call(tools: ReturnType<typeof createWebTools>, name: string, args: object, context = BACKGROUND_CONTEXT) {
 	const tool = tools.tools!.find((tool) => tool.name === name)!;
 	const result = (await tool.execute(args as never, {} as never, context)) as ToolExecutionResult;
 	const [block] = result.output!;
@@ -52,6 +52,16 @@ test("web_fetch reports an HTTP error with its body, and refuses what is not tex
 	assert.equal(missing.isError, true);
 	assert.match(missing.text, /^404 .*\n\n\{"message":"gone"\}$/);
 	await assert.rejects(call(createWebTools(), "web_fetch", { url: `${origin}/image` }), /image\/png, not text/);
+});
+
+test("stopping a web_fetch ends a response that never finishes", { timeout: 10_000 }, async (t) => {
+	const controller = new AbortController();
+	const origin = await serve(t, (_request, response) => {
+		response.setHeader("content-type", "text/plain");
+		response.write("still going");
+		controller.abort();
+	});
+	await assert.rejects(call(createWebTools(), "web_fetch", { url: origin }, withAbortSignal(controller.signal, BACKGROUND_CONTEXT)), { name: "AbortError" });
 });
 
 test("web_search asks Tavily with the key and lists what it found; without a key there is no such tool", async (t) => {

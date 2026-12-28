@@ -14,6 +14,7 @@ model: { provider: anthropic, modelId: claude-opus-5-6 }
 用 systemd 用户服务常驻。`agent-daemon.service` 假设仓库在 `~/pi-agent-suite`、node 在 `/usr/bin/node`，不同就改 `ExecStart`：
 
 ```sh
+mkdir -p ~/.config/systemd/user
 cp apps/agent-daemon/agent-daemon.service ~/.config/systemd/user/
 systemctl --user enable --now agent-daemon
 loginctl enable-linger              # 退出登录后继续运行

@@ -45,7 +45,7 @@
   |   ├── memory/               # memory.sqlite（只由常驻进程读写）                              |
   |   ├── durable/              # durable.sqlite (Pi Durable Harness 存储与事务 Documents)       |
   |   ├── workspace/goals/     # <slug>/{NOTES.md(纯人写), files/(交付物), hidden_files/(运行态)}|
-  |   ├── vault/                # 加密凭据仓 / OS Keychain 句柄映射                              |
+  |   ├── vault/                # 加密凭据仓                                                     |
   |   └── suite.yaml + .killswitch                                                               |
   +----------------------------------------------------------------------------------------------+
 ```
@@ -167,8 +167,8 @@ hook(ToolTask, {
 * 发邮件、推 PR、支付、外部删除严禁标记为 `safe`。若进程在请求发出后、收到响应前崩溃，Pi Durable 重启后**绝不自动重试**，模型收到 `interrupted`（“可能已部分执行”）并如实回报；再次调用是一次新的 L2/L3 调用，仍要重新审批。
 
 #### D. 边界注入式 Vault 与 `SecretRedactor`
-* 桌面环境优先 OS Keychain，Headless Linux 支持 `0600` 权限加密密钥文件或受限环境变量主密钥。
-* 模型仅传递不透明句柄（`vault://github_pat`），解密仅在工具执行的最后边界发生，明文不进入 prompt 与 transcript；`SecretRedactor` 作为最后防线兜底扫除工具输出中的明文凭据。
+* 凭据存在一个加密文件里，主密钥是 `0600` 权限的文件或受限环境变量 `SUITE_VAULT_KEY`。
+* 模型仅传递不透明句柄（`vault://github_pat`），解密仅在工具执行的最后边界发生，明文不进入 prompt 与 transcript；`SecretRedactor` 作为最后防线兜底扫除工具输出中的明文凭据，凭据仓读不出来时整段输出都不给。只扫原样出现的明文；工具运行途中的实时输出（`pi.live`）不扫，它只给用户自己看，不进模型。
 
 ### 4.3 `ext-autonomy`（事务 Goal、多会话协作与两阶段巡检）
 * **事务 `GoalDoc` + 物理工作区隔离**：

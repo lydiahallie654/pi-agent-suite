@@ -36,6 +36,6 @@
 		{ "id": "P2-5", "phase": 1, "what": "agent-daemon 网页工具与会话工具集：搜索和读网页（Pi Durable 只自带 read、write、edit、bash），测试连本地假服务；委派调研的子会话只带网页工具，由休眠等待的 background 任务持有，调研期间不卡住主会话", "exits": ["A7"], "needs": ["P2-4"] },
 		{ "id": "P2-6", "phase": 2, "what": "ext-memory 捕获与注入：建 packages/ext-memory；只捕获用户本人的消息；实现 MemoryHost，急停时 allow 返回 false；Habits 做成 Section，召回附在消息末尾并把缓存断点移到它之前，断点单独测，因为 A8 管不到它；memory_recall 与 memory_explain", "exits": ["A8"], "needs": ["P1-6"] },
 		{ "id": "P2-7", "phase": 2, "what": "ext-memory 定时 Dream：suite.dream 每日空闲时自动跑，SIGKILL 后重启自动续跑且不重复合并，记录 lastDreamRunId", "exits": ["A8"], "needs": ["P2-6"] },
-		{ "id": "P2-8", "phase": 2, "what": "agent-daemon 阶段验收：在装齐扩展的常驻进程上跑通 A3、A5、A6、A7、A8", "exits": ["A3", "A5", "A6", "A7", "A8"], "needs": ["P2-2", "P2-3", "P2-5", "P2-7"] }
+		{ "id": "P2-8", "phase": 2, "what": "agent-daemon 阶段验收：在装齐扩展的常驻进程上跑通 A3、A5、A6、A7、A8；照方案把 Phase 3 拆成任务（规划线程做），含没有单独出口的 Web FREEZE 按钮", "exits": ["A3", "A5", "A6", "A7", "A8"], "needs": ["P2-2", "P2-3", "P2-5", "P2-7"] }
 	]
 }

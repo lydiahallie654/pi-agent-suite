@@ -1,23 +1,23 @@
 {
-	"about": "唯一的任务账本。规则见 CLAUDE.md，格式由 scripts/loop.mjs check 检查。",
+	"about": "唯一的任务账本。规则见 CLAUDE.md，格式由 scripts/loop.mjs check 检查。A 开头的出口只写指向，验收标准以 docs/architecture.md 的原文为准。",
 	"repo": "lydiahallie654/pi-agent-suite",
 	"externalReviewer": "lydiahallie654",
 	"phase": 1,
 	"exits": [
 		{ "id": "E1", "phase": 0, "what": "开发环境可用：CI、账本、合并门能跑，Pi Durable 的真实进程能在无 API key 下测试", "met": ["scripts/loop.test.mjs", "test/durable-resume.test.ts"] },
 		{ "id": "E2", "phase": 0, "what": "方案经独立审查后定稿，Phase 1 已按定稿拆成任务", "met": ["docs/architecture.md", "https://github.com/lydiahallie654/pi-agent-suite/pull/2", "https://github.com/lydiahallie654/pi-agent-suite/pull/5"] },
-		{ "id": "A1", "phase": 1, "what": "没有 Pi Durable、没有 API key 的 Node 进程里，memory-core 的捕获、学习、召回、Dream、undo 全流程跑通；undo 精确恢复 Dream 之前的内容" },
-		{ "id": "A2", "phase": 1, "what": "Dream 合并途中 SIGKILL 后重启，记忆库可正常打开，没有半批结果；任务自动续跑，不重复合并" },
-		{ "id": "A3", "phase": 2, "what": "L2 审批休眠时 SIGKILL 后重启仍挂起，不重复推送，截止时间不变；批准后续跑且只执行一次；Code Mode 脚本发起的调用同样成立" },
-		{ "id": "A4", "phase": 3, "what": "非授权用户点击不投递信号；批准后参数被改写，旧批准无效，需重新审批；外部 Side Chat 会话没有 bash、文件工具与记忆" },
-		{ "id": "A5", "phase": 2, "what": "不可重放的外部操作发出后崩溃，重启绝不自动重试，模型收到 interrupted 并如实回报，再次调用需重新审批" },
-		{ "id": "A6", "phase": 2, "what": "FREEZE 中止正在运行的工具、生成与后台任务，阻断后续调用；只在等审批的会话冻结期间重启也不丢，解冻后仍可批准" },
-		{ "id": "A7", "phase": 2, "what": "主会话读网页、执行 bash、访问任意域名、委派调研都自动放行；发邮件等外部不可逆动作进入休眠审批；调研会话没有 bash" },
-		{ "id": "A8", "phase": 2, "what": "只捕获用户本人的消息，外部网页里的恶意规则文本不进入长期记忆" },
-		{ "id": "A9", "phase": 3, "what": "主动巡检无增量时零 token 退出，不打扰人；巡检会话没有 bash" },
-		{ "id": "A10", "phase": 4, "what": "积累真实样本后自动产出 Skill 草案，不稳定的工具链不产生；达标草案批准后不重启生效，并能精确回滚" },
-		{ "id": "A11", "phase": 3, "what": "手机与浏览器端完整跑通「巡检 → 交付 → 一键审批」闭环" },
-		{ "id": "A12", "phase": 4, "what": "预算优先级压测：预算紧张时按方案的优先级限流，前台对话最后受影响" }
+		{ "id": "A1", "phase": 1, "what": "memory-core 全流程与 undo：方案第 7 节 #1" },
+		{ "id": "A2", "phase": 1, "what": "Dream 途中崩溃：方案第 7 节 #2" },
+		{ "id": "A3", "phase": 2, "what": "审批休眠时崩溃：方案第 7 节 #3" },
+		{ "id": "A4", "phase": 3, "what": "非授权审批、参数被改与 Side Chat：方案第 7 节 #4" },
+		{ "id": "A5", "phase": 2, "what": "外部操作发出后崩溃：方案第 7 节 #5" },
+		{ "id": "A6", "phase": 2, "what": "FREEZE：方案第 7 节 #6" },
+		{ "id": "A7", "phase": 2, "what": "自动放行与休眠审批的分界：方案第 7 节 #7" },
+		{ "id": "A8", "phase": 2, "what": "记忆防投毒：方案第 7 节 #8" },
+		{ "id": "A9", "phase": 3, "what": "无增量巡检：方案第 7 节 #9" },
+		{ "id": "A10", "phase": 4, "what": "Skill 草案、热生效与回滚：方案第 7 节 #10，以及第 8 节 Phase 4 的积累真实样本后自动产出" },
+		{ "id": "A11", "phase": 3, "what": "手机与浏览器端闭环：方案第 8 节 Phase 3" },
+		{ "id": "A12", "phase": 4, "what": "预算优先级压测：方案第 8 节 Phase 4，优先级见第 4.3 节" }
 	],
 	"tasks": [
 		{ "id": "P0-1", "phase": 0, "what": "搭建 L5 自动开发环境", "exits": ["E1"], "done": true },
@@ -28,6 +28,14 @@
 		{ "id": "P1-3", "phase": 1, "what": "memory-core 召回：主题相关性过滤，衰减排序，实体关联补全，explain() 溯源", "exits": ["A1"], "needs": ["P1-1"] },
 		{ "id": "P1-4", "phase": 1, "what": "memory-core Dream：确定性去重，模型合并退役，每批一个事务并记录进度，中断后续跑不重复合并，preview/undo", "exits": ["A1", "A2"], "needs": ["P1-2"] },
 		{ "id": "P1-5", "phase": 1, "what": "memory-core Habits：由宿主计数，从跨会话的重复证据得出，随 Dream 更新", "exits": ["A1"], "needs": ["P1-4"] },
-		{ "id": "P1-6", "phase": 1, "what": "Phase 1 验收：A1 的端到端测试；A2 用真实子进程在合并途中 SIGKILL，重启后不用人触发就接着跑完；并照方案把 Phase 2 拆成任务，含没有单独出口的 Vault、SecretRedactor 与 `suite.dream` 崩溃后自动续跑", "exits": ["A1", "A2"], "needs": ["P1-3", "P1-5"] }
+		{ "id": "P1-6", "phase": 1, "what": "memory-core 阶段验收：A1 的端到端测试；A2 用真实子进程在合并途中 SIGKILL，重启的子进程作为宿主在启动时调用 dream()，从断点跑完；open() 不起后台任务，不引入 pi-durable，常驻进程里的自动续跑由 P2-7 验收", "exits": ["A1", "A2"], "needs": ["P1-3", "P1-5"] },
+		{ "id": "P2-1", "phase": 1, "what": "ext-governance 分级与休眠审批：建 packages/ext-governance；L0/L1 放行，L2/L3 休眠等审批，以参数摘要为 key，重启不重复推送、不改截止时间，推送失败照常休眠；真实子进程 SIGKILL 测审批恢复（含 Code Mode 脚本）与外部操作发出后崩溃", "exits": ["A3", "A5"] },
+		{ "id": "P2-2", "phase": 1, "what": "ext-governance 急停：FREEZE 先落盘；中止运行中的工具、生成与 background 任务，只在等审批的会话不中止；解冻与启动时补建缺失的定时任务", "exits": ["A6"], "needs": ["P2-1"] },
+		{ "id": "P2-3", "phase": 1, "what": "ext-governance Vault 与 SecretRedactor：模型只见凭据句柄，执行边界才解密，工具输出兜底扫除明文；用第一个 L2/L3 工具（发邮件）打通，测试连本地假 SMTP", "exits": ["A7"], "needs": ["P2-1"] },
+		{ "id": "P2-4", "phase": 1, "what": "agent-daemon 骨架：建 apps/agent-daemon；Harness + Node SQLite，读 suite.yaml，重启后续跑，扩展可裁剪且 ext-governance 最后安装；systemd 只交付 unit 文件，不做安装", "exits": ["A7"] },
+		{ "id": "P2-5", "phase": 1, "what": "agent-daemon 网页工具与会话工具集：搜索和读网页（Pi Durable 只自带 read、write、edit、bash），测试连本地假服务；委派调研的子会话只带网页工具，由休眠等待的 background 任务持有，调研期间不卡住主会话", "exits": ["A7"], "needs": ["P2-4"] },
+		{ "id": "P2-6", "phase": 2, "what": "ext-memory 捕获与注入：建 packages/ext-memory；只捕获用户本人的消息；实现 MemoryHost，急停时 allow 返回 false；Habits 做成 Section，召回附在消息末尾并把缓存断点移到它之前，断点单独测，因为 A8 管不到它；memory_recall 与 memory_explain", "exits": ["A8"], "needs": ["P1-6"] },
+		{ "id": "P2-7", "phase": 2, "what": "ext-memory 定时 Dream：suite.dream 每日空闲时自动跑，SIGKILL 后重启自动续跑且不重复合并，记录 lastDreamRunId", "exits": ["A8"], "needs": ["P2-6"] },
+		{ "id": "P2-8", "phase": 2, "what": "agent-daemon 阶段验收：在装齐扩展的常驻进程上跑通 A3、A5、A6、A7、A8；照方案把 Phase 3 拆成任务（规划线程做），含没有单独出口的 Web FREEZE 按钮", "exits": ["A3", "A5", "A6", "A7", "A8"], "needs": ["P2-2", "P2-3", "P2-5", "P2-7"] }
 	]
 }

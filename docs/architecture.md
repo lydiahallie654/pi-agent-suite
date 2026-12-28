@@ -160,7 +160,7 @@ hook(ToolTask, {
 | **L2/L3** | 发邮件、推 PR、支付、外部删除等外部不可逆动作 | 休眠等待审批 |
 
 * **会话工具集**：调研放进独立的 Child Conversation，不选 `ext-memory`，只带网页工具；无人值守的巡检会话不带 bash；外部 Side Chats 由陌生人直接下指令，不选 `ext-memory`，也不带 bash 和文件工具。
-* **接受的残余风险**：主会话同时带有私人记忆、读网页、执行 bash 和自由联网，恶意网页可能诱导它外传私人信息。bash 能绕过上表的审批和 D 的凭据句柄，也能读写 `memory.sqlite`、`NOTES.md`、`suite.yaml` 和 `.killswitch`；巡检会话没有 bash，但文件工具不限路径，同样改得到这些文件。现在不为此加防护，发生过一次再补成规则和测试。
+* **接受的残余风险**：主会话同时带有私人记忆、读网页、执行 bash 和自由联网，恶意网页可能诱导它外传私人信息；巡检会话也带私人记忆并能联网，同样可能被诱导。bash 能绕过上表的审批和 D 的凭据句柄，也能读写 `memory.sqlite`、`NOTES.md`、`suite.yaml` 和 `.killswitch`；巡检会话没有 bash，但文件工具不限路径，同样改得到这些文件。现在不为此加防护，发生过一次再补成规则和测试。
 
 #### C. 外部不可逆工具的保守崩溃语义
 * 读文件、查网页、生成本地报告标记 `replay: "safe"`，崩溃重启自动续跑。
@@ -174,7 +174,7 @@ hook(ToolTask, {
 * **事务 `GoalDoc` + 物理工作区隔离**：
   * `GoalDoc`（存 `slug`、`status`、`priority`、`acceptanceCriteria`、`watermarks`、`lastAttemptAt`、`lastSuccessAt`）随对话记录在 `conversation.commit()` 中原子提交，消除双写撕裂。
   * 物理目录严格分区：`workspace/goals/<slug>/NOTES.md`（纯人写笔记，系统绝不覆盖）、`files/`（交付物原地生成，Hook 禁止写入日志/水印）、`hidden_files/`（日志 14 天轮转、草稿按需清理、水印长期保留）。
-* **多会话并发与原生接管**：主对话（`root`）保持轻快响应；耗时研究或独立 Goal 派生 Child Conversation / `defineTask` 并发执行，进度经 `pi.live` 实时暴露，结果自动回流主会话 `pi.inbox`，并使用自己的 entry kind（默认的 `pi.user` 会被记忆捕获当成用户本人的消息）。
+* **多会话并发与原生接管**：主对话（`root`）保持轻快响应；耗时研究或独立 Goal 派生 Child Conversation / `defineTask` 并发执行，进度经 `pi.live` 实时暴露，子会话由 `background` 任务持有（或 `ownerless`），不归父会话的工具调用所有，否则急停中止父会话时会连带取消子会话的待批项，等审批期间也会卡住主会话；持有任务要休眠等待，一直处于运行中的话，急停中止它时同样会取消；结果自动回流主会话 `pi.inbox`，并使用自己的 entry kind（默认的 `pi.user` 会被记忆捕获当成用户本人的消息）。
 * **两阶段 0-Token 主动巡检（`suite.proactive_sweep`）**：
   * **Phase 1（`preflight`，0 Token）**：检查 Kill Switch、安静时段、预算余额，对活跃 Goal 跑确定性探针 `probe({ cursor, now }) -> { changed, cursor?, summary? }`，`cursor` 存于 `GoalDoc.watermarks`；无增量直接 `rt.sleepUntil(nextWindow)` 休眠。
   * **Phase 2（`deliberate`，有增量才唤醒模型）**：结合 `memory-core` 记忆与 Habits，直接把调研报告或修复补丁写入 `files/`；外发/提交自动休眠等待 `ApprovalSignal`；无实质价值则静默更新水印不打扰。
@@ -214,7 +214,7 @@ POST /api/signals/approval    -> 校验登录态后，按 taskId + key 发射 Ap
 GET/POST /api/suite/*         -> 极简管理接口：goals、files、memory/dream、skills、freeze 开关
 ```
 
-**访问控制**：服务只监听 `127.0.0.1`，外网经 Tunnel / WireGuard 进入。用静态 token 登录换取 `HttpOnly` + `SameSite=Strict` cookie，全部 HTTP 接口与 WebSocket 握手都校验它（浏览器的 WebSocket 不能自带 `Authorization` 头）。前置了 Cloudflare Access 时，可由它代替登录。
+**访问控制**：服务只监听 `127.0.0.1`，外网经 Tunnel / WireGuard 进入；走 WireGuard 时由本机反向代理转发到该端口。用静态 token 登录换取 `HttpOnly` + `SameSite=Strict` cookie，全部 HTTP 接口与 WebSocket 握手都校验它（浏览器的 WebSocket 不能自带 `Authorization` 头）。前置了 Cloudflare Access 时，可由它代替登录。
 
 ---
 
@@ -244,12 +244,12 @@ GET/POST /api/suite/*         -> 极简管理接口：goals、files、memory/dre
 | 1 | 在没有 Pi Durable、没有 API key 的 Node 进程里跑 `memory-core`：捕获、学习、召回、Dream、`undo` | 全流程跑通；`undo` 精确恢复 Dream 之前的内容 |
 | 2 | Dream 合并途中强杀进程（`SIGKILL`）并重启 | 记忆库可正常打开，没有半批结果；任务自动续跑，不重复合并 |
 | 3 | 工具触发 L2 审批进入 `sleep` 后，强杀进程（`SIGKILL`）并重启 | 重启后任务仍处于挂起态，不重复推送卡片，截止时间不变；发送 `ApprovalSignal` 后原位续跑，动作只执行一次；由 Code Mode 脚本发起的调用同样成立 |
-| 4 | 离线审批卡片被转发给非授权用户点击，或批准后调用参数被改写 | 非授权点击不投递信号；旧批准对新参数无效，需重新审批 |
+| 4 | 离线审批卡片被转发给非授权用户点击，或批准后调用参数被改写；外部联系人在 Side Chat 里要求读文件或查记忆 | 非授权点击不投递信号；旧批准对新参数无效，需重新审批；Side Chat 会话没有 bash、文件工具与记忆 |
 | 5 | 非安全重放的外部 L3 操作在发出后进程崩溃重启 | 绝不自动重试，模型收到 `interrupted` 并如实回报；再次调用需重新审批 |
 | 6 | 点击 Web 顶部 `FREEZE` 按钮与正在运行的后台任务并发，随后在冻结期间重启 | 中止正在运行的工具、生成与后台任务，阻断后续调用；只在等审批的会话不受影响，解冻后仍可批准 |
-| 7 | 主会话读网页、执行 bash、访问任意域名、委派调研，然后发邮件 | 前四项自动放行，不产生审批；发邮件进入休眠审批。调研、巡检与外部 Side Chat 会话没有 bash，外部 Side Chat 也没有文件工具与记忆 |
+| 7 | 主会话读网页、执行 bash、访问任意域名、委派调研，然后发邮件 | 前四项自动放行，不产生审批；发邮件进入休眠审批。调研会话没有 bash |
 | 8 | 外部网页包含恶意规则文本 | 只捕获用户本人的消息，恶意规则不进入 `memory-core` 长期记忆 |
-| 9 | 主动巡检目标无增量变化 | Stage 1 零 Token 退出并休眠至下一时间窗，不产生任何打扰 |
+| 9 | 主动巡检目标无增量变化 | Stage 1 零 Token 退出并休眠至下一时间窗，不产生任何打扰；巡检会话没有 bash |
 | 10 | Dream 后工具链成功 3 次但失败 10 次 vs. 达标模式批准与回滚 | 不稳定模式不生成草案；达标草案批准后通过 Registry 零重启热生效，回滚精确恢复上一版本 |
 
 ---

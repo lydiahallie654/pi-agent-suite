@@ -1,6 +1,6 @@
 # pi-agent-suite
 
-基于 Pi 的个人自治代理套件。目前在 Phase 0：准备开发环境、方案定稿。
+基于 Pi 的个人自治代理套件。方案见 [docs/architecture.md](docs/architecture.md)，进度见 `npm run loop -- next`。
 
 ```sh
 npm ci --ignore-scripts   # Node >= 22.19

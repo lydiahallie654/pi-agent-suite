@@ -120,6 +120,9 @@ test("a batch is learned whole or not at all", async (t) => {
 
 test("what the user did not say, or a record that was not shown, is left out and the rest is kept", async (t) => {
 	const store = empty(t);
+	const [before] = say(store, "s0", "dentist on Tuesday");
+	const dentist = store.add({ kind: "fact", content: "Dentist on Tuesday", terms: [], evidence: [{ message: before!, quote: "dentist on Tuesday" }] });
+	store.learned([before!]);
 	const [id] = say(store, "s1", "I’ve lived in  “Los Angeles” for years");
 	const memory = { message: id, quote: "I've lived in \"Los Angeles\"", kind: "fact", content: "Lives in Los Angeles" };
 	const result = await learn(store, host(() => [
@@ -128,11 +131,12 @@ test("what the user did not say, or a record that was not shown, is left out and
 		{ ...memory, quote: " " },
 		{ ...memory, message: 99 },
 		{ ...memory, kind: "order" },
-		{ message: id, quote: "Los Angeles", same: 42 },
+		{ message: id, quote: "Los Angeles", same: dentist },
 		"nothing",
 	]), never);
 	assert.deepEqual([result.added, result.dropped], [1, 5]);
-	assert.deepEqual(active(store), ["Lives in Los Angeles"]);
+	assert.deepEqual(active(store), ["Dentist on Tuesday", "Lives in Los Angeles"]);
+	assert.equal(store.evidence(dentist).length, 1);
 });
 
 test("messages of different sessions are read apart, and one with a long paste by its two ends", async (t) => {
@@ -204,14 +208,16 @@ test("every message of a backlog is shown the records it is about", async (t) =>
 });
 
 test("a message no reply can be read for is passed over in the end, not asked about forever", async (t) => {
-	const store = empty(t);
-	say(store, "s1", "poison");
-	say(store, "s2", "fine");
-	const model = host((input) => (input.messages[0]!.text === "poison" ? "I cannot help with that" : []));
-	for (let i = 0; i < 3; i++) await assert.rejects(learn(store, model, never), UnreadableReply);
-	assert.equal((await learn(store, model, never)).messages, 1);
-	assert.equal((await learn(store, model, never)).messages, 0);
-	assert.equal(model.asked.length, 4);
+	for (const unreadable of ["I cannot help with that", '{"error":"overloaded"}']) {
+		const store = empty(t);
+		say(store, "s1", "poison");
+		say(store, "s2", "fine");
+		const model = host((input) => (input.messages[0]!.text === "poison" ? unreadable : []));
+		for (let i = 0; i < 3; i++) await assert.rejects(learn(store, model, never), UnreadableReply);
+		assert.equal((await learn(store, model, never)).messages, 1);
+		assert.equal((await learn(store, model, never)).messages, 0);
+		assert.equal(model.asked.length, 4);
+	}
 });
 
 test("a message no reply can be read for does not take the ones beside it along", async (t) => {

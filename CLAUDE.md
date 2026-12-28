@@ -12,7 +12,7 @@
 2. **认领**：从最新 main 开分支，尽早开 draft PR，标题 `type(任务 id): 说明`。标题就是认领，别人的 `next` 会跳过它。
 3. **做**：先读 `docs/architecture.md` 里对应的章节（memory-core 是第 3 节，各扩展是第 4 节），任务只写了要点。先写会红的测试，再写实现。任务太大就在同一个 PR 里把 `plan.json` 拆细。
 4. **收尾**：`npm run check` 通过。同一个 PR 里把任务标 `done: true`；出口真的达成时，由那个阶段的验收任务写 `met`，内容是证明它的测试文件路径或 `https://` 链接。本阶段出口全部达成时，把 `phase` 加一。
-5. **自审**：先合入最新 main，处理完已经收到的外部意见，让一轮自审全都覆盖到；别的 PR 已经自审通过、马上要合，就等它合完。CI 绿后标为 ready，用 `reviewer` subagent（`.claude/agents/reviewer.md`）评审，只给它 repo 和 PR 号。没有这个 agent 类型时，用通用 subagent 并让它先读那个文件。它自己把结论发成 PR 评论，最后一行是裁定；没发成就由你原样补发。`fail` 就修，先在整个 PR 里找出同类问题一起改，再对新 head 重审；核实属实的小问题也在合并前改掉，不留给后面的 PR；连续三次不过就别再逐条补，先找根因、换做法，拿不准就找规划线程；根因涉及目标、边界或阶段出口才找 Victor。
+5. **自审**：CI 绿后标为 ready，用 `reviewer` subagent（`.claude/agents/reviewer.md`）评审，只给它 repo 和 PR 号。没有这个 agent 类型时，用通用 subagent 并让它先读那个文件。它自己把结论发成 PR 评论，最后一行是裁定；没发成就由你原样补发。`fail` 就修，先在整个 PR 里找出同类问题一起改，再对新 head 重审；核实属实的小问题也在合并前改掉，不留给后面的 PR；连续三次不过就别再逐条补，先找根因、换做法，拿不准就找规划线程；根因涉及目标、边界或阶段出口才找 Victor。
 6. **外部独立审查**：自审通过后向 `lydiahallie654` 请求 review，每个 PR 都要。那边用另一家的模型，说明见 [docs/external-review.md](docs/external-review.md)。她给的是独立意见，不做决定：逐条核实，对的就改，不采纳的写明理由，由作者会话裁定。每份 review 回一条 PR 评论，最后一行 `EXTERNAL <review id> answered`。改了代码就对新 head 重新自审，不需要等她再审或批准。自审通过 2 小时后仍没有意见就继续往下走。
 7. **合并门**：在最新 main 的检出上跑 `node scripts/loop.mjs gate <pr>`，最后一行是 `RESULT ok` 才能合。落后 main 就先合入 main，再对新 head 自审。
 8. **合并**：过门后作者会话直接 squash 合并，带上过门的 head：`gh api -X PUT repos/lydiahallie654/pi-agent-suite/pulls/<pr>/merge -f merge_method=squash -f sha=<head>`。例外：PR 里有「只有 Victor 能做」的决定，过门后还要他明确同意才合。合完回到 1。

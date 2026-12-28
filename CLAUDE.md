@@ -9,7 +9,7 @@
 1. **取任务**：`npm run loop -- next`，从 `ready` 里取第一个。`ready` 为空就停下，告诉 Victor 在等什么。
 2. **认领**：从最新 main 开分支，尽早开 draft PR，标题 `type(任务 id): 说明`。标题就是认领，别人的 `next` 会跳过它。
 3. **做**：先写会红的测试，再写实现。任务太大就在同一个 PR 里把 `plan.json` 拆细。
-4. **收尾**：`npm run check` 通过。同一个 PR 里把任务标 `done: true`；出口真的达成时写 `met`，内容是证明它的测试文件路径或 `https://` 链接。
+4. **收尾**：`npm run check` 通过。同一个 PR 里把任务标 `done: true`；出口真的达成时写 `met`，内容是证明它的测试文件路径或 `https://` 链接。本阶段出口全部达成时，把 `phase` 加一。
 5. **评审**：CI 绿后标为 ready，用 `reviewer` subagent（`.claude/agents/reviewer.md`）评审，只给它 repo 和 PR 号。没有这个 agent 类型时，用通用 subagent 并让它先读那个文件。把它的结论原样发成 PR 评论，最后一行是裁定。`fail` 就修，然后对新 head 重审；连续三次不过就停下找 Victor。
 6. **合并门**：在最新 main 的检出上跑 `node scripts/loop.mjs gate <pr>`，最后一行是 `RESULT ok` 才能合。落后 main 就先合入 main 再重审。
 7. **合并**：由 Victor 合。合完回到 1。

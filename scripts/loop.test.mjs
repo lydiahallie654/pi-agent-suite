@@ -40,6 +40,12 @@ test("check catches broken references", () => {
 	assert.match(errors(tasks({ id: "P1-1", needs: ["P1-2"], done: true }, { id: "P1-2" })), /done before P1-2/);
 });
 
+test("check does not let the loop stall silently", () => {
+	const exits = [{ id: "A1", phase: 1, met: ["real.test.ts"] }, { id: "A2", phase: 2 }];
+	assert.match(errors({ exits }), /every exit of phase 1 is met/);
+	assert.match(errors({ tasks: [{ id: "P1-1", exits: ["A1"] }] }), /P1-1: no phase/);
+});
+
 test("next offers only unblocked, unclaimed work", () => {
 	const ids = (list) => list.map((task) => task.id);
 	const free = nextTasks(plan(), []);
@@ -68,6 +74,9 @@ test("gate passes only a reviewed, green, current head", () => {
 	assert.deepEqual(gate(ok), []);
 	assert.match(gate({ ...ok, checks: [] })[0], /no CI/);
 	assert.match(gate({ ...ok, checks: [{ name: "check", status: "in_progress", conclusion: null }] })[0], /in_progress/);
+	const run = (id, conclusion) => ({ id, name: "check", conclusion });
+	assert.deepEqual(gate({ ...ok, checks: [run(2, "success"), run(1, "cancelled")] }), []);
+	assert.match(gate({ ...ok, checks: [run(2, "failure"), run(1, "success")] })[0], /failure/);
 	assert.match(gate({ ...ok, behind: 2 })[0], /behind/);
 	assert.match(gate({ ...ok, pr: { ...ok.pr, draft: true } })[0], /draft/);
 	assert.match(gate({ ...ok, comments: [say(`REVIEW pass ${"b".repeat(40)}`)] })[0], /no review verdict/);

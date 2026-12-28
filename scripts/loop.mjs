@@ -19,6 +19,7 @@ export function checkPlan(plan, exists) {
 
 	for (const task of plan.tasks) {
 		if (!/^P\d+-\d+$/.test(task.id)) errors.push(`${task.id}: task id must look like P1-2`);
+		if (!Number.isInteger(task.phase)) errors.push(`${task.id}: no phase, so next would never list it`);
 		if (!task.exits?.length) errors.push(`${task.id}: serves no exit`);
 		for (const id of task.exits ?? []) if (!exits.has(id)) errors.push(`${task.id}: unknown exit ${id}`);
 		for (const id of task.needs ?? []) {
@@ -47,6 +48,9 @@ export function checkPlan(plan, exists) {
 		else if (serving.length && serving.every((task) => task.done))
 			errors.push(`${exit.id}: every task is done but it is not met; add evidence or the missing task`);
 	}
+	const current = plan.exits.filter((exit) => exit.phase === plan.phase);
+	if (current.every((exit) => exit.met) && plan.exits.some((exit) => exit.phase > plan.phase))
+		errors.push(`every exit of phase ${plan.phase} is met; raise "phase" so next offers the following one`);
 	return errors;
 }
 
@@ -92,7 +96,9 @@ export function gate({ pr, checks, behind, comments }) {
 	if (pr.draft) reasons.push("PR is a draft");
 	if (behind > 0) reasons.push(`${behind} commits behind ${pr.base.ref}`);
 	if (!checks.length) reasons.push("no CI run on this head");
-	for (const check of checks)
+	// Editing a title reruns CI on the same head and leaves the superseded run behind: the newest run of a name counts.
+	const latest = new Map([...checks].sort((a, b) => a.id - b.id).map((check) => [check.name, check]));
+	for (const check of latest.values())
 		if (!["success", "skipped", "neutral"].includes(check.conclusion)) reasons.push(`CI ${check.name}: ${check.conclusion ?? check.status}`);
 	const review = verdict(comments, pr.head.sha);
 	if (review !== "pass") reasons.push(review ? "review failed" : `no review verdict for ${pr.head.sha}`);

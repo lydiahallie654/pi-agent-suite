@@ -10,6 +10,3 @@ export function changeResearch(change: (tool: ToolRegistration) => object = () =
 		install.call(this, extension.name === "research" ? { ...extension, tools: extension.tools!.map((tool) => ({ ...tool, ...change(tool) })) } : extension);
 	};
 }
-
-/** 现在还没有要审批的工具（发邮件在 P2-10 装上），借 research 当一个 */
-export const needsApproval = () => ({ level: "L2", preview: ({ question }: { question: string }) => question });

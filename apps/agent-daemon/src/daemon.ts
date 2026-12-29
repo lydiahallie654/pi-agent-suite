@@ -6,7 +6,7 @@ import { type Conversation, createRegistry, Harness } from "@earendil-works/pi-d
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
-import { type ApprovalRequest, createGovernance, type Governance } from "@pi-agent-suite/ext-governance";
+import { type ApprovalRequest, createGovernance, createMail, type Governance } from "@pi-agent-suite/ext-governance";
 import { GOVERNANCE, parseConfig } from "./config.ts";
 import { createResearch } from "./research.ts";
 import { createWebTools } from "./web.ts";
@@ -34,10 +34,12 @@ export async function startDaemon({ home, models }: { home: string; models: Mode
 					notify: async (request) => logApproval("pending", request),
 					restoreSchedules: async () => {}, // 现在还没有哪个扩展有定时任务
 				});
+	if (config.mail && !governance) throw new Error(`suite.yaml: mail needs ${GOVERNANCE}, which asks before a mail leaves`);
 	const registry = createRegistry();
 	registry.install(CodingTools);
 	registry.install(createWebTools(tavilyKey));
 	registry.install(createResearch(() => governance?.isFrozen() ?? false));
+	if (config.mail && governance) registry.install(createMail(governance.vault, config.mail));
 	// 必须最后：审批只对它看到的参数有效，改写参数的 hook 都要排在它前面
 	if (governance) registry.install(governance.extension);
 

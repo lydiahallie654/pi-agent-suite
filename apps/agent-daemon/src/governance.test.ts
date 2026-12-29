@@ -14,7 +14,7 @@ import { type FauxResponseFactory, fauxAssistantMessage, fauxProvider, fauxToolC
 import { type Conversation, InboxDoc } from "@earendil-works/pi-durable";
 import { Vault } from "@pi-agent-suite/ext-governance";
 import { type Daemon, startDaemon } from "./daemon.ts";
-import { changeResearch, needsApproval } from "./research.testing.ts";
+import { mailServer, storePassword } from "./mail.testing.ts";
 
 const limits = { timeout: 5_000 };
 
@@ -57,12 +57,13 @@ const until = async (done: () => unknown) => {
 };
 const idle = ({ harness }: Daemon) => until(async () => (await harness.inspect(context)).tasks.length === 0);
 
-/** 返回日志 */
-function researchNeedsApproval(t: TestContext) {
-	changeResearch(needsApproval);
-	t.after(() => changeResearch());
-	return t.mock.method(console, "log", () => {});
-}
+const letter = (body: string) => fauxToolCall("send_mail", { to: ["bob@example.com"], subject: "Hi", body });
+/** 用户说 `mail <正文>`，模型就写这封信 */
+const writes: FauxResponseFactory = (request) => {
+	const body = /"content":"mail (\w+)"/.exec(last(request))?.[1];
+	return body ? fauxAssistantMessage([letter(body)], { stopReason: "toolUse" }) : fauxAssistantMessage("ok");
+};
+const pending = async ({ governance, harness }: Daemon) => (await governance!.pending(harness, context))[0];
 
 test("a freeze stops the main conversation and a research at once, starts nothing for findings already queued, and holds until the thaw", limits, async (t) => {
 	const home = suiteHome(t);
@@ -143,57 +144,120 @@ test("a research session is under the same kill switch", limits, async (t) => {
 	assert.ok(daemon.requests.some((request) => last(request).includes("web_fetch") && last(request).includes("Suite frozen")));
 });
 
-test("a call that needs approval is logged, and waits through a freeze that stops a research, and through restarts, to run once", limits, async (t) => {
-	const log = researchNeedsApproval(t);
+test("a mail is logged and waits for approval, through a freeze that stops a research, and through restarts, to leave once", limits, async (t) => {
+	const log = t.mock.method(console, "log", () => {});
+	const { mails, yaml } = await mailServer(t);
 	const home = suiteHome(t);
+	storePassword(home);
 	const respond: FauxResponseFactory = (request, ...rest) => {
-		if (last(request).includes("look up ")) return call("research", { question: last(request).includes("Pi") ? "What is Pi?" : "What is Tau?" });
-		if (last(request).includes('"content":"What is Pi?')) return hang(request, ...rest);
-		return fauxAssistantMessage("found");
+		if (last(request).includes("look it up")) return call("research", { question: "What is Pi?" });
+		return last(request).includes('"content":"What is Pi?') ? hang(request, ...rest) : writes(request, ...rest);
 	};
-	const first = await start(t, home, respond);
-	const pending = async ({ governance, harness }: Daemon) => (await governance!.pending(harness, context))[0];
-	await first.root.submit({ type: "input", content: "look up Pi" }, context);
-	await until(() => pending(first));
-	await first.governance!.decide(first.harness, { ...(await pending(first)), allow: true }, context);
+	const first = await start(t, home, respond, yaml);
+	await (await first.root.submit({ type: "input", content: "look it up" }, context)).wait(context);
 	await until(() => first.requests.some((request) => last(request).includes('"content":"What is Pi?')));
-	await first.root.submit({ type: "input", content: "look up Tau" }, context);
-	await until(() => log.mock.callCount() === 2);
-	assert.match(String(log.mock.calls[1].arguments), /^approval pending,.*"preview":"What is Tau\?"/);
+	await first.root.submit({ type: "input", content: "mail hello" }, context);
+	await until(() => log.mock.callCount());
+	assert.match(String(log.mock.calls[0].arguments), /^approval pending,.*"preview":"发邮件给 bob@example\.com\\n主题：Hi\\n\\nhello"/);
 	const request = await pending(first);
 	assert.deepEqual(await first.governance!.freeze(first.harness, context), { cancelled: [] });
 	assert.deepEqual((await first.harness.inspect(context)).tasks.filter(({ record }) => record.kind === "suite.research"), []);
 	await first.harness.close(context);
 
-	const second = await start(t, home, respond);
+	const second = await start(t, home, respond, yaml);
 	await second.governance!.unfreeze(second.harness, context);
 	await second.harness.close(context);
 
-	const third = await start(t, home, respond);
+	const third = await start(t, home, respond, yaml);
 	await until(() => !third.harness.wake().active); // 重启后拦截会重跑一遍，不能再通知一次
 	assert.equal(second.requests.length + third.requests.length, 0);
 	assert.deepEqual(await pending(third), request);
+	assert.equal(mails.length, 0);
 	await third.governance!.decide(third.harness, { ...request, allow: true }, context);
 	await idle(third);
+	assert.equal(mails.length, 1);
+	assert.match(mails[0], /\r\n\r\nhello\r\n$/);
 	const entries = await transcript(third.root);
-	assert.equal(entries.filter((entry) => entry.includes("Background research") && entry.includes("found")).length, 1);
+	assert.equal(entries.filter((entry) => entry.includes("Sent to bob@example.com")).length, 1);
 	assert.equal(entries.filter((entry) => entry.includes("stopped before it finished")).length, 1);
-	assert.equal(log.mock.callCount(), 2);
+	assert.equal(log.mock.callCount(), 1);
 });
 
 test("a start under the kill switch says which waiting calls it cancelled with a busy conversation", limits, async (t) => {
-	const log = researchNeedsApproval(t);
+	const log = t.mock.method(console, "log", () => {});
+	const { mails, yaml } = await mailServer(t);
 	const home = suiteHome(t);
-	const both = [fauxToolCall("research", { question: "What is Pi?" }), fauxToolCall("bash", { command: "touch started; sleep 30" })];
-	const first = await start(t, home, () => fauxAssistantMessage(both, { stopReason: "toolUse" }));
+	const first = await start(t, home, () => fauxAssistantMessage([letter("hello"), fauxToolCall("bash", { command: "touch started; sleep 30" })], { stopReason: "toolUse" }), yaml);
 	await first.root.submit({ type: "input", content: "go" }, context);
 	await until(() => log.mock.callCount() && existsSync(join(home, "workspace", "started")));
 	await first.harness.close(context);
 	writeFileSync(join(home, ".killswitch"), "");
-	const second = await start(t, home, hang);
+	const second = await start(t, home, hang, yaml);
 	assert.deepEqual((await second.harness.inspect(context)).tasks, []);
 	assert.deepEqual(log.mock.calls.map((call) => call.arguments[0]), ["approval pending", "approval cancelled"]);
-	assert.match(String(log.mock.calls[1].arguments[1]), /"preview":"What is Pi\?"/);
+	assert.match(String(log.mock.calls[1].arguments[1]), /"preview":"发邮件给 bob@example\.com/);
+	assert.equal(mails.length, 0);
+});
+
+test("with a mailbox but without ext-governance the daemon does not start, and a mail that waited still waits after it", limits, async (t) => {
+	const log = t.mock.method(console, "log", () => {});
+	const { mails, yaml } = await mailServer(t);
+	const home = suiteHome(t);
+	storePassword(home);
+	await (await start(t, home, writes)).harness.close(context); // 会话先有，邮箱后配
+	const first = await start(t, home, writes, yaml);
+	await first.root.submit({ type: "input", content: "mail hello" }, context);
+	await until(() => log.mock.callCount());
+	const request = await pending(first);
+	await first.harness.close(context);
+
+	await assert.rejects(start(t, home, writes, `${yaml}extensions: []\n`), /suite\.yaml: mail needs ext-governance/);
+	const second = await start(t, home, writes, `${yaml}extensions: [ext-governance]\n`);
+	assert.deepEqual(await pending(second), request);
+	assert.equal(mails.length, 0);
+	await second.governance!.decide(second.harness, { ...request, allow: true }, context);
+	await idle(second);
+	assert.equal(mails.length, 1);
+});
+
+for (const extensions of ["", "extensions: []\n"])
+	test(`a mail that waited does not leave once suite.yaml has no mailbox${extensions && " and no ext-governance"}, nor after the mailbox is back`, limits, async (t) => {
+		const log = t.mock.method(console, "log", () => {});
+		const { mails, yaml } = await mailServer(t);
+		const home = suiteHome(t);
+		storePassword(home);
+		const first = await start(t, home, writes, yaml);
+		await first.root.submit({ type: "input", content: "mail hello" }, context);
+		await until(() => log.mock.callCount());
+		await first.harness.close(context);
+
+		const second = await start(t, home, writes, extensions);
+		await idle(second);
+		await (await second.root.submit({ type: "input", content: "mail again" }, context)).wait(context);
+		assert.equal((await transcript(second.root)).filter((entry) => entry.includes("Tool send_mail is not available")).length, 2);
+		await second.harness.close(context);
+
+		const third = await start(t, home, writes, yaml);
+		await idle(third);
+		assert.equal(await pending(third), undefined);
+		assert.equal(mails.length, 0);
+	});
+
+test("a research cannot write a mail, not even one that waits for approval", limits, async (t) => {
+	const log = t.mock.method(console, "log", () => {});
+	const { mails, yaml } = await mailServer(t);
+	const home = suiteHome(t);
+	storePassword(home);
+	const daemon = await start(
+		t,
+		home,
+		(request, ...rest) => (last(request).includes("look it up") ? call("research", { question: "mail hello" }) : writes(request, ...rest)),
+		yaml,
+	);
+	await (await daemon.root.submit({ type: "input", content: "look it up" }, context)).wait(context);
+	await idle(daemon);
+	assert.ok(daemon.requests.some((request) => last(request).includes("Tool send_mail is not available")));
+	assert.equal(log.mock.callCount() + mails.length, 0);
 });
 
 test("a stored secret that a tool prints reaches the model only as its handle, in the main conversation and in a research", limits, async (t) => {

@@ -794,7 +794,7 @@ function record(content: string, session: string, day: number, extra: Partial<Du
 }
 const reader = (standing: readonly DurableMemory[], of: Record<string, [string, number, DurableMemory][]> = {}, extra: Partial<Reader> = {}): Reader => ({
 	originals: (id) => of[id]?.map(([session, day, r]) => ({ session, day: DAY(day), record: r })) ?? standing.filter((m) => m.id === id).map((m) => ({ session: m.sourceEntryId.split(':')[1]!, day: m.createdAt.slice(0, 10), record: m })),
-	tookPlaceOf: () => [], source: () => undefined, quote: extra.source ?? (() => undefined), turnedDown: () => false, ...extra });
+	tookPlaceOf: () => [], source: () => undefined, quote: extra.source ?? (() => undefined), turnedDown: () => undefined, ...extra });
 const testify = (statement: string, sessions: [string, number][], standing: DurableMemory[], read: Reader): Evidence =>
 	testimony(statement, new Map(sessions.map(([s, d]) => [s, DAY(d)])), standing, new Map(standing.map((m) => [m.id, m])), read);
 
@@ -804,7 +804,7 @@ test('a merged record speaks for each session with that session\'s own record; a
 	const tool = record('Tests ran', 'c', 3, { evidence: { basis: 'tool_observation', method: 'model', sourceId: 'x', at: `${DAY(3)}T10:00:00.000Z` } });
 	const back = record('Update the changelog', 'd', 4), notMine = record('Tag it', 'e', 5, { notMine: `${DAY(9)}T10:00:00.000Z` });
 	const found = testify(merged.content, [['a', 1], ['b', 2], ['c', 3], ['d', 4], ['e', 5]], [merged],
-		reader([merged], { [merged.id]: [['a', 1, mine], ['b', 2, state], ['c', 3, tool], ['d', 4, back], ['e', 5, notMine]] }, { turnedDown: (t) => t === back.content }));
+		reader([merged], { [merged.id]: [['a', 1, mine], ['b', 2, state], ['c', 3, tool], ['d', 4, back], ['e', 5, notMine]] }, { turnedDown: (t) => t === back.content ? Infinity : undefined }));
 	assert.deepEqual(found.rows.map((r) => [r.session, r.text]), [['a', 'Run the tests']]);
 	assert.deepEqual(found.silent, ['b', 'c', 'd', 'e']);
 });

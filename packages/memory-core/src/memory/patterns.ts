@@ -4,7 +4,7 @@ import { MAX_CLAIM_CHARS, MIN_CLAIM_CHARS } from "./limits.ts";
 import { clipBytes, fingerprint, redact } from "./privacy.ts";
 import { isPathScope } from "./origin.ts";
 import { jsonValue } from "./output.ts";
-import { hearings, MAX_HABIT_CITES, mergeSeen, seenOf, sessionOfSource, type Habit, type SeenPair } from "./seen.ts";
+import { hearings, MAX_HABIT_CITES, messagesOf, mergeSeen, seenOf, sessionOfSource, type Habit, type SaidIn, type SeenPair } from "./seen.ts";
 import { appliesOf, clockOf, GLOBAL, ownSession, standing, type Applies, type DayBook, type Standing } from "./data-days.ts";
 import { disowned } from "./dream-select.ts";
 import { quotesOf } from "./quality.ts";
@@ -537,17 +537,25 @@ export function splitReplaced(state: HabitState, byId: ReadonlyMap<string, Durab
  * says too (`sayingIt`); nor of one that a line rested on when another took its place. */
 export function carryStated(state: HabitState, records: readonly DurableMemory[], byId: ReadonlyMap<string, DurableMemory>, notOwn: ReadonlySet<string>, book: DayBook): void {
 	const open = new Map(records.filter((m) => stated(m) && m.content.length <= MAX_CLAIM_CHARS).map((m) => [m.id, m]));
-	const off = state.patterns.filter((q) => q.state === "dismissed"), saying = off.length ? sayingIt([...open.values()]) : () => [];
+	const off = state.patterns.filter((q) => q.state === "dismissed"), saying = off.length ? sayingIt([...open.values()]) : () => [], since = new Map<string, string>();
 	for (const q of off) {
 		const from = turnedDownFrom(q);
-		for (const m of [...q.cites.map((id) => open.get(id)), ...saying(q.statement)])
-			if (m && ownerOf(m.scope) === q.owner && !(from && Date.parse(m.evidence!.at) >= Date.parse(from) && saidSince(m, saidIn(m, notOwn), from, book))) open.delete(m.id);
+		for (const m of [...q.cites.map((id) => open.get(id)), ...saying(q.statement)]) {
+			if (!m || ownerOf(m.scope) !== q.owner) continue;
+			if (!(from && saidAt(m, notOwn) >= Date.parse(from) && saidSince(m, saidIn(m, notOwn), from, book))) open.delete(m.id);
+			else if (from > (since.get(m.id) ?? "")) since.set(m.id, from);
+		}
 	}
 	for (const m of byId.values()) if (m.habit && m.supersededBy && byId.get(m.supersededBy)?.habit) for (const id of m.habit.cites) open.delete(id);
 	state.patterns = state.patterns.filter((p) => !isCandidate(p, byId) || (p.cites.every((id) => open.has(id)) && p.cites.some((id) => open.get(id)!.content === p.statement)));
 	const spoken = new Set(state.patterns.flatMap((p) => isCandidate(p, byId) || (inProfile(p, byId) && byId.get(habitId(p.owner, p.key))!.profile!.basis === "explicit") ? p.cites
 		: inProfile(p, byId) ? p.cites.filter((id) => p.check?.heard?.includes(id)) : []));
 	for (const m of open.values()) if (!spoken.has(m.id)) state.patterns.push({ key: newKey(), owner: ownerOf(m.scope), own: true, statement: m.content, cites: [m.id] });
+	// What they said before they turned a line down does not lay it down again, also where the pattern is a new one.
+	for (const p of state.patterns) if (isCandidate(p, byId)) {
+		const from = p.cites.map((id) => since.get(id) ?? "").sort().at(-1);
+		if (from) p.dismissedAt = from;
+	}
 }
 
 /** Whether sessions that started on these days make a habit (I2): enough of them, on enough different days,
@@ -563,14 +571,14 @@ export const wholly = (firstDays: readonly string[], inPart: number): boolean =>
 /** A pattern as the host counted it: what the habit record carries, whether it passes, the scope its
  * newest record is in, where it applies, its evidence days and its place on that clock. */
 /** `basis`: the records it cites that the person said outright and still stand (I5, `stands`), the ids
- * that now carry them; `heard`, those and the messages that said one again (`hearings`); `basisSaid`, their own sessions, and `basisLast`, the latest first day of those.
+ * that now carry them; `heard`, the messages that said one (`hearings`), and `basisAt`, when the last did; `basisSaid`, their own sessions, and `basisLast`, the latest first day of those.
  * `before`: they said all of it before they last turned the pattern down (`turnedDownFrom`). */
 /** `heldBack`: sessions its records were said in that did not count because the resident block may have
  * echoed them there and the person's own words were not found (F17, `countsIn`). `unvouched`: it counts a
  * session that showed the block, and none of the records it rests on is the person's own words or carries a
  * quote of theirs: it may stay in the profile on that, but not come in (F17 convention 5, `vouched`). */
 /** `said`: the sessions counted, each with its first day. */
-export interface Count { habit: Habit; pass: boolean; said: ReadonlyMap<string, string>; scope?: string; applies: Applies; evidence: string[]; standing: Standing; basis: string[]; heard: string[]; basisSaid: string[]; basisLast?: string; before?: true; heldBack?: number; unvouched?: true }
+export interface Count { habit: Habit; pass: boolean; said: ReadonlyMap<string, string>; scope?: string; applies: Applies; evidence: string[]; standing: Standing; basis: string[]; heard: string[]; basisAt: number; basisSaid: string[]; basisLast?: string; before?: true; heldBack?: number; unvouched?: true }
 /** The person's own sessions the records `cites` names were said in, each on its first day, as
  * `countPattern` counts a pattern's evidence: each record followed through merges to the one that
  * stands now, habit material of `owner`; less the sessions the entry check found not to say it (`p`). The
@@ -625,12 +633,17 @@ function saidIn(m: DurableMemory, notOwn: ReadonlySet<string>): SeenPair[] {
 	const corrected = m.evidence?.basis === "manual_correction" ? m.evidence.at.slice(0, 10) : undefined;
 	return seenOf(m).filter(([s, day]) => ownSession(s, notOwn) && (!corrected || day >= corrected));
 }
+/** The person's own messages that said a record, in a session that is still theirs. */
+export const typedIn = (m: DurableMemory, notOwn: ReadonlySet<string>): readonly SaidIn[] => messagesOf(m).filter(([id]) => ownSession(sessionOfSource(id) ?? "", notOwn));
+/** When they last said it, or corrected it to this. Not `evidence.at`: a program that says it since moves that. */
+const saidAt = (m: DurableMemory, notOwn: ReadonlySet<string>): number =>
+	Math.max(...typedIn(m, notOwn).map(([, at]) => Date.parse(at)), ...m.evidence!.basis === "manual_correction" ? [Date.parse(m.evidence!.at)] : []);
 /** Whether the person said a record of their own words again since `from`, when they turned something down; `pairs`, the
- * sessions counted. A statement goes by the time of their own message, as a summary that repeats it later is not them
+ * sessions counted. A statement goes by the time of their own messages, as a summary that repeats it later is not them
  * laying it down. A correction is no message; it counts once a session that started on a later day says it. */
 const saidSince = (m: DurableMemory, pairs: readonly SeenPair[], from: string, book: DayBook): boolean =>
-	pairs.some(([s, day]) => m.evidence!.basis === "manual_correction" ? (book.firstDay.get(s) ?? day) > from.slice(0, 10)
-		: s === sessionOfSource(m.evidence!.sourceId) && Date.parse(m.evidence!.at) > Date.parse(from));
+	messagesOf(m).some(([id, at]) => Date.parse(at) > Date.parse(from) && pairs.some(([s]) => s === sessionOfSource(id)))
+	|| (m.evidence!.basis === "manual_correction" && pairs.some(([s, day]) => (book.firstDay.get(s) ?? day) > from.slice(0, 10)));
 /** A record that can be what a habit said outright rests on (I5, T5 convention 2): live, habit material,
  * the person's own words or their correction, not taken back as theirs, said in one of their own
  * sessions (so a correction no session has said since does not count yet). */
@@ -717,6 +730,6 @@ export function countPattern(p: Pattern, byId: ReadonlyMap<string, DurableMemory
 	const basisLast = [...basis].flatMap((m) => said(m).map(([s, day]) => book.firstDay.get(s) ?? day)).sort().at(-1);
 	const from = turnedDownFrom(p), before = !!from && basis.size > 0 && ![...basis].some((m) => saidSince(m, said(m), from, book));
 	return { habit, pass: enough(firstOf.values()) && !place.gone, said: firstOf,
-		scope: cites.at(-1)?.scope, applies, evidence, standing: place, basis: keptBasis.map((m) => m.id), heard: keptBasis.flatMap(hearings), basisSaid: [...new Set([...basis].flatMap((m) => said(m).map(([s]) => s)))], ...(basisLast ? { basisLast } : {}), ...(before ? { before } : {}),
+		scope: cites.at(-1)?.scope, applies, evidence, standing: place, basis: keptBasis.map((m) => m.id), heard: keptBasis.flatMap((m) => hearings(m, typedIn(m, notOwn))), basisAt: Math.max(...keptBasis.map((m) => saidAt(m, notOwn))), basisSaid: [...new Set([...basis].flatMap((m) => said(m).map(([s]) => s)))], ...(basisLast ? { basisLast } : {}), ...(before ? { before } : {}),
 		...(heldBack ? { heldBack } : {}), ...(unvouched ? { unvouched: true as const } : {}) };
 }

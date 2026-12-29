@@ -114,7 +114,7 @@ export async function evolve(store: MemoryStore, sourceId: string, ctx: Extensio
 			// The shown records to give aliases (aliasRequests): left out when there are none.
 			aliasesFor: undefined as string[] | undefined,
 		};
-		const prompt = PROMPT + (run.source.turns?.length ? QUOTE_PROMPT : "") + (run.source.kind === "user" && run.candidates.length ? AGAIN_PROMPT : "");
+		const prompt = PROMPT + (run.source.turns?.length ? QUOTE_PROMPT : "") + (run.source.kind === "user" && !run.source.automated && run.candidates.length ? AGAIN_PROMPT : "");
 		const ask = () => { const ids = aliasRequests({ source: run.source, candidates: run.candidates.slice(0, payload.existing.length), aliasLimit: run.aliasLimit }); payload.aliasesFor = ids.length ? ids : undefined; };
 		ask();
 		// Conservative token estimate (limits.ts: one per CJK character, at most three bytes per token

@@ -2,7 +2,7 @@ import type { DurableMemory } from "./memory-store.ts";
 import { isPathScope } from "./origin.ts";
 import { appliesOf, clockOf, GLOBAL, type Applies, type DayBook } from "./data-days.ts";
 import { countPattern, enough, habitId, MAX_PATTERNS, newPatternKey, ownerOf, PROFILE_CATEGORIES, stated, turnedDown, turnedDownAt, turnedDownFrom, wholly, type Count, type HabitState, type Pattern, type Shown } from "./patterns.ts";
-import { hearings, type Profile } from "./seen.ts";
+import type { Profile } from "./seen.ts";
 import { MAX_CLAIM_CHARS } from "./limits.ts";
 
 /**
@@ -527,7 +527,7 @@ export function planProfile(state: HabitState, replaced: ReadonlyMap<string, { o
 		const newer = listed.get(newId), p = listed.get(oldId);
 		if (!newer || newer.state === "dismissed" || !p || p.state === "dismissed") continue;
 		// A statement of the person's own would be made a candidate again of its record, so it is settled as no rule instead.
-		if (p.own) p.check = { heard: p.cites.flatMap((id) => ctx.byId.has(id) ? hearings(ctx.byId.get(id)!) : [id]) }; else state.patterns = state.patterns.filter((q) => q !== p);
+		if (p.own) p.check = { heard: [...p.cites] }; else state.patterns = state.patterns.filter((q) => q !== p);
 	}
 	for (const [oldId, newId] of pending) {
 		const old = ctx.byId.get(oldId);

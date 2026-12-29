@@ -35,12 +35,11 @@ export function mergeSeen(a: readonly SeenPair[], b: readonly SeenPair[], limit 
 	return sorted.length <= limit ? sorted : [sorted[0]!, ...sorted.slice(sorted.length - limit + 1)];
 }
 
-/** A message of the person's own that said a record: its source id, and when. */
+/** A message of the person's own that said a record: its source id, and when. A record keeps as many as sessions, the first
+ * and the newest. */
 export type SaidIn = [sourceId: string, at: string];
-/** A record keeps at most this many of them: the first and the newest. */
-export const MAX_SAID = 8;
 export function validSaid(value: unknown): value is SaidIn[] | undefined {
-	return value === undefined || (Array.isArray(value) && value.length <= MAX_SAID && value.every((said) => Array.isArray(said) && said.length === 2
+	return value === undefined || (Array.isArray(value) && value.length <= MAX_SEEN && value.every((said) => Array.isArray(said) && said.length === 2
 		&& typeof said[0] === "string" && !!said[0] && said[0].length <= 512 && typeof said[1] === "string" && Number.isFinite(Date.parse(said[1]))));
 }
 /** The person's own messages that said a record, the oldest first. One said once carries no list: its source is that message. */
@@ -51,10 +50,11 @@ export function withMessages(m: DurableMemory, messages: readonly SaidIn[]): Dur
 	const { said: _said, ...rest } = m;
 	const all = [...new Map(messages.map((said) => [said[0], said])).values()].sort((a, b) => Date.parse(a[1]) - Date.parse(b[1]));
 	if (String(all) === String(messagesOf(rest))) return rest;
-	return { ...rest, said: all.length <= MAX_SAID ? all : [all[0]!, ...all.slice(1 - MAX_SAID)] };
+	return { ...rest, said: all.length <= MAX_SEEN ? all : [all[0]!, ...all.slice(1 - MAX_SEEN)] };
 }
-/** What of a record the entry check can have read: the record, and each message that said it again since. */
-export const hearings = (m: DurableMemory): string[] => [m.id, ...messagesOf(m).slice(1).map(([id]) => id)];
+/** What the entry check has read once it has read these messages of a record: the one that made it stands for the record itself,
+ * as does a correction, which is no message. */
+export const hearings = (m: DurableMemory, messages = messagesOf(m)): string[] => messages.length ? messages.map(([id, at]) => at === m.createdAt ? m.id : id) : [m.id];
 
 /** A record that went because another says the same, and that one. */
 export interface Gone { id: string; by: string }

@@ -24,7 +24,7 @@ import { CONFLICT_EXPIRY_MS, DREAM_REVERTED, disowned, type DreamContext } from 
 import type { DreamEdit } from './originals.ts';
 import { MAX_KEPT, mergeSeen, messagesOf, seenOf, sessionOfSource, validHabit, validProfile, validSaid, validSeen, withMessages, withSeen, type Habit, type Profile, type SaidIn, type SeenPair } from './seen.ts';
 import { awaiting, checkProfilePlan, groupHeader, member, onProbe, parseProfileState, probeAfter, probeOf, PROFILE_EVENT_KINDS, recoverClock, restoreStanding, standingOf, undoHeader, undoUnits, validHeader, wentOut, type ProbeOut, type ProfileEventKind, type ProfileHeader, type ProfilePlan, type ProfileState, type Clock } from './profile.ts';
-import { habitId, ownerOf, parseHabitState, sessionDays } from './patterns.ts';
+import { HABIT_KINDS, habitId, ownerOf, parseHabitState, sessionDays, stated } from './patterns.ts';
 import { mergeNotice, NOTICE_LINES, parseNoticeMarks, saysSomething, TURNED_DOWN_VERSIONS, type NoticeClock, type NoticeEvent, type NoticeMarks } from './profile-notice.ts';
 import { dayBook, type SourceDay } from './data-days.ts';
 import { appliesHere } from './resident.ts';
@@ -672,19 +672,24 @@ export class MemoryStore {
 	 * have been merged before, and what it was first filed as says what they took back. The corrected text said
 	 * again is found by that text (`repeatOf`) and counts. A record dreaming reworded in place blocks nothing, so
 	 * its original wording said again still counts: the same statement, said again. Not for a record the person said is not their
-	 * words (`/memory notmine`): whoever repeats it, it is not theirs. */
+	 * words (`/memory notmine`): whoever repeats it, it is not theirs.
+	 *
+	 * A message they typed that says it again is kept by itself as well, in the same session too: the entry check reads each
+	 * once, so a rule it called none is judged again (btnalit/pi-memory-evolution#177). */
 	private restate(repeats: Iterable<[id: string, content: string]>, source: Source): void {
 		const session = sessionOfSource(source.id), stamp = Date.parse(source.createdAt);
 		if (source.automated || !session || !Number.isFinite(stamp) || this.disownedSessions().has(session)) return;
+		const typed = source.kind === "user";
 		let touched = false;
 		for (const [id, content] of repeats) {
 			const memory = this.get(id);
 			if (!memory || !active(memory) || memory.habit || memory.kind === "project_state" || disowned(memory)) continue;
-			if (this.isBlocked(memory.scope, fingerprint(content))) continue;
+			if (!typed && this.isBlocked(memory.scope, fingerprint(content))) continue;
 			if (memory.evidence?.basis === "manual_correction" && fingerprint(memory.content) !== fingerprint(content)) continue;
 			const pairs = seenOf(memory);
-			if (pairs.some(([s]) => s === session)) continue;
+			if (!typed && pairs.some(([s]) => s === session)) continue;
 			let next = withSeen(memory, mergeSeen(pairs, [[session, source.createdAt.slice(0, 10)]]));
+			if (typed) next = withMessages(next, [...messagesOf(memory), [source.id, source.createdAt]]);
 			if (memory.layer !== "pinned" && stamp > Math.max(Date.parse(memory.updatedAt), Date.parse(memory.reinforcedAt ?? "") || 0))
 				next = { ...next, reinforcedAt: new Date(stamp).toISOString() };
 			if (next === memory) continue;
@@ -742,10 +747,12 @@ export class MemoryStore {
 			const prior = before[i];
 			if (!prior || memory.habit) return memory;
 			const had = restored?.get(memory.id);
-			if (had) return withSeen(memory, had);
+			// Undone: the message it was filed from goes, those that said it since stay, unless what they said was another text.
+			if (had) return withSeen(withMessages(memory, [...fingerprint(memory.content) === fingerprint(prior.content) ? messagesOf(prior).filter(([id]) => id !== prior.sourceEntryId) : [], ...messagesOf(memory)]), had);
 			if (memory.evidence?.basis === "manual_correction" && fingerprint(memory.content) !== fingerprint(prior.content)) return { ...memory, seen: [], said: undefined };
-			memory = withMessages(memory, [...messagesOf(prior), ...messagesOf(memory)]);
-			let pairs = mergeSeen(seenOf(prior), seenOf(memory));
+			// Which of their messages said it is only ever added to (`restate`), also when another source takes the record over.
+			memory = withMessages(memory, memory.notMine && !prior.notMine ? [] : messagesOf(prior));
+			let pairs = mergeSeen(seenOf(prior), memory.seen ?? []);
 			const session = memory.sourceEntryId !== prior.sourceEntryId ? sessionOfSource(memory.sourceEntryId) : undefined;
 			if (session) pairs = mergeSeen(pairs, [[session, memory.updatedAt.slice(0, 10)]]);
 			return withSeen(memory, pairs);
@@ -1085,15 +1092,17 @@ export class MemoryStore {
 				if (active(current) && JSON.stringify(current.searchTerms) !== JSON.stringify(searchTerms))
 					after.set(memory.id, { ...current, searchTerms, revision: memory.revision + 1 });
 			};
-			// What the person says again is theirs as much as the first time, whether or not the reply names the record
-			// (btnalit/pi-memory-evolution#177). Only a message they typed, never a summary or another program's.
-			const typed = run.source.kind === "user" && !run.source.automated && !this.disownedSessions().has(sessionOfSource(run.source.id) ?? "");
-			const saidBy = (old: DurableMemory): SaidIn[] => [...messagesOf(old), ...typed ? [[run.source.id, run.source.createdAt] as SaidIn] : []];
-			const sayAgain = (old: DurableMemory) => after.set(old.id, { ...after.get(old.id) ?? old, sourceEntryId: run.source.id,
-				updatedAt: run.source.createdAt, evidence: incoming, status: "provisional", revision: old.revision + 1, seen: seenOf(old),
-				said: saidBy(old) });
-			const restates = (old: DurableMemory | undefined): old is DurableMemory => !!old && typed && !targets.has(old.id) && active(after.get(old.id) ?? old)
-				&& old.layer !== "pinned" && mayReplace(old, incoming) && Date.parse(old.updatedAt) <= Date.parse(run.source.createdAt);
+			// The records a message the person typed says again, whether or not the reply names them (`restate`). One that was no
+			// statement of theirs until now becomes one.
+			const typed = run.source.kind === "user" && !run.source.automated && !this.disownedSessions().has(sessionOfSource(run.source.id) ?? ""), again = new Set<string>();
+			const sayAgain = (old: DurableMemory | undefined) => {
+				if (!typed || !old || !active(after.get(old.id) ?? old)) return;
+				again.add(old.id);
+				if (!stated(after.get(old.id) ?? old) && old.layer !== "pinned") after.set(old.id, { ...after.get(old.id) ?? old, sourceEntryId: run.source.id,
+					updatedAt: [old.updatedAt, run.source.createdAt].sort().at(-1)!, evidence: incoming, revision: old.revision + 1 });
+			};
+			const saysSame = (m: DurableMemory, claim: Claim) => fingerprint(m.content) === fingerprint(claim.content)
+				&& (m.kind === claim.kind || (HABIT_KINDS.has(m.kind) && HABIT_KINDS.has(claim.kind)));
 			for (const [position, claim] of claims.entries()) {
 				const index = salvage.indices[position] ?? position;
 				if (run.source.kind === "progress" && !claim.replaces) { ignored++; continue; }
@@ -1119,6 +1128,7 @@ export class MemoryStore {
 					// summary pass reading the same kind of evidence may correct that guess. Summary evidence
 					// ranks every kind alike, so the change moves no authority - only the aging policy of the kind.
 					const reclassify = claim.kind !== old.kind;
+					if (reclassify && run.source.kind === "user" && saysSame(old, claim)) { targets.add(old.id); reaffirmed.add(old.id); sayAgain(old); annotate(old, claim.searchTerms); continue; }
 					if (reclassify && !(run.source.kind === "summary" && old.evidence?.basis === "summary" && old.evidence.method === "local" && mayReplace(old, incoming))) {
 						drop('replaces_kind', index, 'kind'); continue;
 					}
@@ -1130,7 +1140,9 @@ export class MemoryStore {
 						// about it confirms it - the stronger signal worth less than the weaker one.
 						reaffirmed.add(old.id);
 						quoteOn(old, claim.quote);
-						if (run.source.kind !== "summary" && mayReplace(old, incoming)) sayAgain(old);
+						if (run.source.kind !== "summary" && mayReplace(old, incoming)) after.set(old.id, { ...old, sourceEntryId: run.source.id,
+							updatedAt: run.source.createdAt, evidence: incoming, status: "provisional", revision: old.revision + 1 });
+						sayAgain(old);
 						annotate(old, claim.searchTerms); continue;
 					}
 					// Reclassified word for word: the text is not superseded, only filed anew, so it is neither
@@ -1159,23 +1171,25 @@ export class MemoryStore {
 					else if (existing && existing.layer !== "pinned" && mayReplace(existing, incoming)
 						&& Date.parse(existing.updatedAt) <= Date.parse(run.source.createdAt)) {
 						after.set(existing.id, { ...existing, sourceEntryId: run.source.id, updatedAt: run.source.createdAt,
-							evidence: incoming, feedback: undefined, status: "provisional", revision: existing.revision + 1, said: saidBy(existing) });
+							evidence: incoming, feedback: undefined, status: "provisional", revision: existing.revision + 1 });
 						annotate(existing, claim.searchTerms);
 					} else annotate(existing, claim.searchTerms);
+					if (!next) sayAgain(existing);
 				} else {
 					const next = this.claim(run.source, claim, "model");
 					if (next) { stage(next); quoteOn(next, claim.quote); }
 					else {
+						// Also one too old to have been shown: only that they said it again is kept with it.
+						sayAgain(this.readMemories(run.source.scope).find((m) => m.scope === run.source.scope && !m.habit && active(m) && saysSame(m, claim)));
 						const same = run.memories.find((m) => m.kind === claim.kind && fingerprint(m.content) === fingerprint(claim.content));
-						if (restates(same)) sayAgain(same);
 						annotate(same, claim.searchTerms); quoteOn(same, claim.quote);
 					}
 				}
 			}
 			// The very message a record was learned from says it again, also where the reply leaves it out as unchanged.
 			const text = normalized(run.source.content);
-			if (typed && text) for (const old of run.memories) if (!after.has(old.id) && restates(old)
-				&& messagesOf(old).some(([id]) => normalized(this.sourceContent(id)?.content ?? "") === text)) sayAgain(old);
+			if (typed && text) for (const old of run.memories)
+				if (messagesOf(old).some(([id]) => normalized(this.sourceContent(id)?.content ?? "") === text)) sayAgain(old);
 			const kept = this.keepQuotes(run, quoted, quotes, after);
 			// Aliases for a shown record the reply left standing. The only other way a record gains them
 			// is a claim that repeats its content word for word, and models do not copy a record out to
@@ -1231,6 +1245,7 @@ export class MemoryStore {
 			const event = this.record("model", `${model}: ${run.source.id}${kept.found || kept.missed ? `; quotes kept=${kept.found}, not found=${kept.missed}` : ""}${weakerConflicts ? `; weaker replacements withheld=${weakerConflicts}` : ""}${dropped.length ? `; invalid claims dropped=${dropped.length} (${dropped[0].reason})` : ""}${ignored ? `; additions set aside=${ignored} (a progress source only updates its nominated records)` : ""}`, [...after.values()], run.source.scope);
 			// After `record`, so a record this batch also changed is confirmed on top of that change.
 			this.reinforce(confirmed, run.source.createdAt);
+			this.restate([...again].map((id) => [id, this.get(id)!.content]), run.source);
 			this.db.prepare("UPDATE sources SET state='done',lease=0,failures=0,output_failures=0,retry_at=0,failed_at=0,last_error='',diagnostic=? WHERE id=?")
 				.run(JSON.stringify(diagnostic), run.source.id);
 			// A reply with no claims at all, to a source long enough to hold some, is a receipt that the
@@ -2264,9 +2279,9 @@ export class MemoryStore {
 		}
 	}
 	/** The texts (fingerprints) the person forgot, corrected or undid, by their own act, and has not put back
-	 * since: they are no longer evidence of anything, wherever else they were filed (entry.ts). Not the block
+	 * since, with when they last did: they are no longer evidence of anything, wherever else they were filed (entry.ts). Not the block
 	 * list, which also holds what learning replaced. One pass over their events, on the same runs as `dreamEdits`. */
-	textsTurnedDown(): Set<string> { return new Set(this.textsActedOn().keys()); }
+	textsTurnedDown(): Map<string, number> { return new Map([...this.textsActedOn()].map(([hash, list]) => [hash, Math.max(...list.map(({ at }) => at))])); }
 	/** Each of those texts with the records that said it, as they were, and when the person turned them down (`row`: its
 	 * place in the history; `undid`: the event they undid with it). `read`: with it went what was read from a source. Not
 	 * when the record still stands and what went was only typed or worded over it: a correction corrected or undone, a
@@ -2474,8 +2489,8 @@ export class MemoryStore {
 		// confirmed record permanently un-undoable. It is also not part of what an undo restores -
 		// there is nothing to undo about having been mentioned - so the current stamp is carried
 		// forward onto the restored record rather than reverted with it.
-		// `seen` likewise: a restatement in another session writes no event either (see `restate`).
-		const settled = (memory: DurableMemory | undefined) => memory && JSON.stringify({ ...memory, reinforcedAt: undefined, seen: undefined });
+		// `seen` and `said` likewise: a restatement writes no event either (see `restate`).
+		const settled = (memory: DurableMemory | undefined) => memory && JSON.stringify({ ...memory, reinforcedAt: undefined, seen: undefined, said: undefined });
 		for (const after of event.after)
 			if (settled(this.get(after.id)) !== settled(after)) throw new CommandError("Memory changed since this event; undo refused");
 		const blockedNow = () => new Set(this.db.prepare("SELECT scope,hash FROM blocked").all().map((r) => `${String(r.scope)}\u0000${String(r.hash)}`));

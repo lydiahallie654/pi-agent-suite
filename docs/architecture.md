@@ -247,7 +247,7 @@ GET/POST /api/suite/*         -> 极简管理接口：goals、files、memory/dre
 | 用在哪 | 先用什么 |
 | :--- | :--- |
 | 记忆的管理接口 | 原项目 `src/admin.ts` 的 `openMemoryAdmin`：列表、溯源、历史、撤销与清空都有，随 5.1 的视图 4 搬 |
-| 发邮件、脱敏 | `nodemailer`，测试的假 SMTP 用 `smtp-server`；凭据特征搬原项目 `privacy.ts` 里的 `TOKEN`、`SECRET` 和私钥块规则 |
+| 发邮件 | `nodemailer`；测试的假 SMTP 先试 `smtp-server` |
 | Goal、子会话、休眠、用量 | pi-durable 自带的会话文档、`ownerless` 子会话、`rt.sleepUntil`、`pi.usage` 与 `harness.usage()`；子会话写法照 `apps/agent-daemon/src/research.ts` |
 | 探针抓网页 | `apps/agent-daemon/src/web.ts` 里抓取、限长与解码的部分，抽出来由宿主传入 |
 | 时间窗、安静时段 | `croner` |
@@ -257,10 +257,10 @@ GET/POST /api/suite/*         -> 极简管理接口：goals、files、memory/dre
 | Skill 与热注册（Phase 4） | `@earendil-works/pi-coding-agent` 的 Skill 加载（`SKILL.md` 格式），pi-durable 的 registry；还没试，拆任务时先跑 |
 
 对着本地假服务或小脚本试出来的坑：
-* **脱敏**：不要整段套 `redact()`，代码里的 `token: string` 会整行被抹掉；只替换命中的片段。`SECRET` 的 `sk-` 不限长度，会误中 `sk-learn` 这类普通词。Vault 里的明文另按原值替换。
+* **工具输出的脱敏**：不用原项目 `privacy.ts` 的 `redact()`（记忆模块内部照旧用），它按特征整行抹掉，代码里的 `token: string` 也会中；模型读到的和磁盘上的不一样，接着 `edit` 就对不上，或把占位符写回文件。只替换 Vault 里的明文，没登记过的凭据先不管，漏过一次再补。
 * **探针**：不能直接拿 `web_fetch` 的输出比较，它一次只给前 3 万个字符，后面的变化看不到；要比整页内容。
 * **croner**：夏令时跳过的 2:30 当天顺延到 3:00，不漏。
-* **飞书消息**：SDK 默认几毫秒内就应答，之后才交给 `message` 处理函数，中间崩溃会丢消息。在 `onRawEvent` 里先提交再返回，应答就在提交之后。它吞掉这里抛出的错误，照样应答成功，所以提交失败时不要返回，让飞书收不到应答而重推。这条路不经过 SDK 的白名单、去重和过期丢弃，白名单自己查，去重靠 `requestId`；走默认的路时，超过 30 分钟的旧消息会被静默丢弃。
+* **飞书消息**：SDK 默认几毫秒内就应答，之后才交给 `message` 处理函数，中间崩溃会丢消息。在 `onRawEvent` 里先提交再返回，应答就在提交之后。它吞掉这里抛出的错误，照样应答成功，所以提交失败时不要返回，让飞书收不到应答而重推。这条路不经过 SDK 的白名单、去重和过期丢弃，白名单自己查，去重靠 `requestId`，也不要在 `message` 里再提交一次；走默认的路时，超过 30 分钟的旧消息会被静默丢弃。
 * **飞书卡片**：点击不查白名单，要自己核对 `open_id`。`safety.chatQueue.cardActions` 设成 `separate`，否则点击会等上一条消息处理完，超过飞书的 3 秒。同一个人再点同一个按钮，默认 12 小时内被静默丢弃，急停时点过、解冻后就点不动了；把 `safety.dedup.ttl` 设成 1，重复点击由信号自己去重。
 * **chord/http**：允许的外网域名一律按 HTTPS 处理，所以反向代理要带 TLS，并保留原来的 `Host`。`fileResponse` 只有传了 `root` 才拒绝指向目录外的软链接，`root` 要指到这个 Goal 的 `files/`。默认 CSP 只放行脚本和连接，样式、图片和 PWA 的 manifest 要用 `csp` 放行。
 

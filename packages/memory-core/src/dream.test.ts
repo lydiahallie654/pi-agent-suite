@@ -511,15 +511,20 @@ test("what an undo took apart no Dream puts together again, until the user says 
 		}
 	}
 
-	// Nor by way of something made of one of them.
-	const { store, add } = empty(t);
-	const [, other] = [add("提交信息写英文", commit), add("提交信息用英文", commit)];
-	await dream(store, host(mergeAll("提交信息一律英文")), never);
-	store.undoDream(1, START + 20 * DAY);
-	add("commit message in English", commit); // said before the undo
-	const without = (records: Record_[]) => records.filter(({ id }) => id !== other);
-	const result = await dream(store, host((groups) => mergeAll("英文提交信息")([without(groups.flat()).length > 1 ? without(groups.flat()) : groups.flat()])), never);
-	assert.deepEqual([active(store), result?.merged, result?.dropped], [["提交信息用英文", "英文提交信息"], 1, 1]);
+	// Nor by way of something made of one of them and of what was said before the undo, whichever of these two came first.
+	for (const first of [true, false]) {
+		const { store, add } = empty(t);
+		const third = first ? add("英文提交信息", commit) : 0;
+		const [one, other] = [add("提交信息写英文", commit), add("提交信息用英文", commit)];
+		const merge = (...ids: number[]) => host(() => (ids.every((id) => store.inUse(id)) ? [{ merge: ids, kind: "preference", content: "提交信息一律英文" }] : []));
+		await dream(store, merge(one, other), never);
+		store.undoDream(1, START + 20 * DAY);
+		await dream(store, merge(one, third || add("英文提交信息", commit)), never);
+		const made = store.memory(one)!.replacedBy!;
+		add("提交信息带 issue 号", commit);
+		const result = await dream(store, merge(made, other), never);
+		assert.deepEqual([result?.merged, store.inUse(made), store.inUse(other)], [0, true, true], `${first}`);
+	}
 
 	// Two Dreams that each retired one for the same memory: whichever is undone first, the three stand side by side.
 	for (const order of [[1, 2], [2, 1]]) {

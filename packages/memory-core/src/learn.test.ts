@@ -95,6 +95,14 @@ test("what is learned is recalled by what it says when the reply gives it no ter
 		}
 });
 
+test("one term that tells the topic is enough to go by it alone", async (t) => {
+	const store = empty(t);
+	const content = "不要在周五晚上部署";
+	const [message] = say(store, "s1", content);
+	await learn(store, host(() => [{ message, quote: content, kind: "preference", content, terms: ["部署", "不要"] }]), never);
+	assert.equal(found(store, content, "部署一下\n晚上吃什么\n周五去爬山"), "部署一下");
+});
+
 test("no term the reply gives is lost, even one made of everyday words alone", async (t) => {
 	for (const [content, terms, asked] of [
 		["周会开始时间是 10 点", ["周会", "开始时间"], "开始时间是几点\n周会改了吗"],

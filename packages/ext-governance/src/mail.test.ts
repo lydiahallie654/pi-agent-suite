@@ -211,7 +211,7 @@ for (const [security, encryption] of [
 	test(`with \`${security}\`, a mail leaves encrypted, and only for a server whose certificate holds`, async (t) => {
 		const home = temporary(t);
 		const [key, cert] = [join(home, "key.pem"), join(home, "cert.pem")];
-		execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost", "-keyout", key, "-out", cert], { stdio: "ignore" });
+		execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost", "-keyout", key, "-out", cert], { stdio: "ignore", timeout: 20_000, killSignal: "SIGKILL" });
 		const { logins, mails, port } = await mailServer(t, { ...encryption, allowInsecureAuth: false, key: readFileSync(key), cert: readFileSync(cert) });
 		const refused = async (host: string) => {
 			assert.match((await send(temporary(t), port, { options: { security, host } })).told, /\[error\].*certificate/);

@@ -1,10 +1,15 @@
-// The glue to Pi Durable. The rules are in approval.ts.
+// The glue to Pi Durable. The rules are in approval.ts and freeze.ts.
+import { join } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { defineExtension, defineSignal, hook, ToolTask } from "@earendil-works/pi-durable";
 import type { ConversationId, Extension, Harness, SignalResult, TaskId, TaskInspection, ToolRegistration } from "@earendil-works/pi-durable";
 import { bool, obj } from "@earendil-works/pi-schema";
 import { APPROVAL_TTL_MS, argsDigest, judge } from "./approval.ts";
+import { KillSwitch, toStop } from "./freeze.ts";
+
+const FROZEN = { block: "POLICY_DENIED: Suite frozen by kill switch" };
 
 const Approval = defineSignal({ name: "suite.approval", version: 1, schema: obj({ allow: bool() }) });
 
@@ -39,26 +44,46 @@ export function externalTool<P extends object, D extends JsonValue = JsonValue, 
 }
 
 export type GovernanceOptions = {
+	/** The suite's directory, `~/.pi-agent-suite`; holds the kill switch. */
+	readonly home: string;
 	/**
 	 * Tell the user that a call waits. False or a throw: it waits all the same, and the next wake tells again. Set a
-	 * timeout: until this settles, the call is not in `pending()` and cannot be stopped.
+	 * timeout: until this settles, the call cannot be stopped.
 	 */
 	readonly notify: (request: ApprovalRequest) => Promise<boolean>;
+	/** Create the scheduled tasks that are missing. None that is there when this is called is still being stopped, and no other call of this runs. */
+	readonly restoreSchedules: (harness: Harness, context: Context) => Promise<void>;
 };
 
 export type Governance = {
 	/**
 	 * Install it last: a later `beforeTool` hook could change arguments that a person has approved. It only guards the
-	 * conversations that select it, so select it wherever there is an external tool.
+	 * conversations that select it, so select it in every conversation that has tools: elsewhere, external tools run
+	 * without approval, and a freeze does not refuse new calls.
 	 */
 	readonly extension: Extension;
+	/** Call once after `Harness.open()`, before `resume()`: restores the schedules or, when frozen, does what `freeze()` does. */
+	start(harness: Harness, context: Context): Promise<{ readonly cancelled: ApprovalRequest[] }>;
+	isFrozen(): boolean;
+	/**
+	 * Stop everything and refuse every call until `unfreeze()`. Resolves once all has stopped. Calls that wait for
+	 * approval stay, except those `cancelled` with a conversation that was also busy with something else.
+	 */
+	freeze(harness: Harness, context: Context): Promise<{ readonly cancelled: ApprovalRequest[] }>;
+	/**
+	 * Show the user `pending()` again after it: a call whose `notify` failed, and that a restart met while frozen, is not
+	 * told again until the next restart.
+	 */
+	unfreeze(harness: Harness, context: Context): Promise<void>;
 	/** The calls that wait for a person. */
 	pending(harness: Harness, context: Context): Promise<ApprovalRequest[]>;
 	/** Deliver a person's answer. Checks nothing about who sends it: the caller does. */
-	decide(harness: Harness, answer: { readonly taskId: TaskId; readonly key: string; readonly allow: boolean }, context: Context): Promise<SignalResult>;
+	decide(harness: Harness, answer: { readonly taskId: TaskId; readonly key: string; readonly allow: boolean }, context: Context): Promise<SignalResult | "frozen">;
 };
 
-export function createGovernance({ notify }: GovernanceOptions): Governance {
+export function createGovernance({ home, notify, restoreSchedules }: GovernanceOptions): Governance {
+	const killSwitch = new KillSwitch(join(home, ".killswitch"));
+
 	const extension = defineExtension({
 		name: "ext-governance",
 		hooks: [
@@ -67,15 +92,20 @@ export function createGovernance({ notify }: GovernanceOptions): Governance {
 				beforeTool: async (call, api, context) => {
 					const agent = await api.agent(context);
 					const tool = [...agent.tools, ...agent.callable].find(({ name }) => name === call.name) as (ToolRegistration & Partial<External<unknown>>) | undefined;
-					if (tool?.level === undefined) return undefined;
+					if (tool?.level === undefined) return killSwitch.on ? FROZEN : undefined;
 
 					const key = argsDigest(call.arguments);
-					const verdict = judge(await api.readSignal(Approval, key, context));
+					const answer = await api.readSignal(Approval, key, context);
+					const asked = await api.memo<Question>(questionMemo(key), context);
+					// A restart, too, brings a waiting call back here: it goes on waiting.
+					if (killSwitch.on) return asked && !answer ? wait(key, asked) : FROZEN;
+
+					const verdict = judge(answer);
 					if (verdict === "allow") return undefined;
 					if (verdict !== "ask") return verdict;
 
 					const question =
-						(await api.memo<Question>(questionMemo(key), context)) ??
+						asked ??
 						(await api.memo<Question>(questionMemo(key), { tool: call.name, level: tool.level, preview: tool.preview!(call.arguments), until: api.now() + APPROVAL_TTL_MS }, context));
 					const notified = `approval.notified.${key}`;
 					if ((await api.memo<boolean>(notified, context)) === undefined) {
@@ -87,28 +117,102 @@ export function createGovernance({ notify }: GovernanceOptions): Governance {
 						}
 						if (sent) await api.memo(notified, true, context);
 					}
-					return { sleep: { signals: [Approval.key(key)], until: question.until } };
+					return wait(key, question);
 				},
 			}),
 		],
 	});
 
+	const pending: Governance["pending"] = async (harness, context) => (await harness.inspect(context)).tasks.flatMap((task) => requestOf(task) ?? []);
+
+	// Those that a freeze, thawed before it was done, must not call `cancelled`: they may have gone out.
+	const answered = new Set<string>();
+	const decide: Governance["decide"] = async (harness, { taskId, key, allow }, context) => {
+		if (killSwitch.on) return "frozen";
+		const result = await harness.signal(taskId, Approval, key, { allow }, context);
+		if (result === "delivered") answered.add(`${taskId}/${key}`);
+		return result;
+	};
+
+	const freeze: Governance["freeze"] = async (harness, context) => {
+		killSwitch.set();
+		const before = await pending(harness, context);
+		await stopAll(harness, context, killSwitch);
+		// What a thaw just before was still creating.
+		await restoring.catch(() => {});
+		await stopAll(harness, context, killSwitch);
+		const left = new Set((await pending(harness, context)).map(({ taskId }) => taskId));
+		return { cancelled: before.filter(({ taskId, key }) => !left.has(taskId) && !answered.has(`${taskId}/${key}`)) };
+	};
+
+	// One at a time: `restoreSchedules` looks for what is missing, and then creates it.
+	let restoring = Promise.resolve();
+	const restore = (harness: Harness, context: Context) =>
+		(restoring = restoring.catch(() => {}).then(async () => {
+			const stopping = (await harness.inspect(context)).tasks.filter(({ record }) => record.background && record.abortRequested);
+			await Promise.all(stopping.map(({ record }) => harness.waitForTask(record.id, context)));
+			// Frozen again meanwhile: the next thaw does it.
+			if (!killSwitch.on) await restoreSchedules(harness, context);
+		}));
+
 	return {
 		extension,
-		pending: async (harness, context) => (await harness.inspect(context)).tasks.flatMap((task) => requestOf(task) ?? []),
-		decide: (harness, { taskId, key, allow }, context) => harness.signal(taskId, Approval, key, { allow }, context),
+		start: async (harness, context) => {
+			if (killSwitch.on) return freeze(harness, context);
+			await restore(harness, context);
+			return { cancelled: [] };
+		},
+		isFrozen: () => killSwitch.on,
+		freeze,
+		unfreeze: async (harness, context) => {
+			killSwitch.clear();
+			await restore(harness, context);
+		},
+		pending,
+		decide,
 	};
+}
+
+/**
+ * Again until nothing is left: what stops can start something else, as a task that hands its result to a conversation
+ * does. Unless the switch went off meanwhile: what runs then may run.
+ */
+async function stopAll(harness: Harness, context: Context, killSwitch: KillSwitch): Promise<void> {
+	for (;;) {
+		const { tasks } = await harness.inspect(context);
+		const { conversations, background } = toStop(tasks.map(({ record, state }) => ({ ...record, state: state.kind })), new Set(tasks.flatMap((task) => requestOf(task)?.taskId ?? [])));
+		const handles = await Promise.all(Array.from(conversations, (id) => harness.conversation(id, context)));
+		if (!killSwitch.on || conversations.size + background.size === 0) return;
+		// All at once: after a restart, the first abort sets everything going again that is not marked by then.
+		await Promise.all([
+			// Aborting a conversation leaves its background tasks running.
+			...Array.from(background, async (id) => {
+				await harness.abortTask(id, context);
+				await harness.waitForTask(id, context);
+			}),
+			...handles.map((conversation) => conversation!.abort(context)),
+		]);
+		// Should this ever leave something alive, the loop would seize the process: no thaw, and tests that hang, not fail.
+		await setImmediate();
+	}
 }
 
 /** What a waiting call keeps of its question. */
 type Question = Pick<ApprovalRequest, "tool" | "level" | "preview" | "until">;
 
-const questionMemo = (key: string) => `approval.question.${key}`;
+const wait = (key: string, { until }: Question) => ({ sleep: { signals: [Approval.key(key)], until } });
 
+const QUESTION = "approval.question.";
+const questionMemo = (key: string) => `${QUESTION}${key}`;
+
+/**
+ * The question that a call has open: the last one it asked, unless that has its answer. Not whether the task sleeps, as
+ * it does not while `notify` runs, nor while a restart runs its hooks again.
+ */
 function requestOf({ record }: TaskInspection): ApprovalRequest | undefined {
-	if (record.state.status !== "sleeping") return undefined;
-	const { signals, until } = record.state;
-	const key = signals?.find(({ signal }) => signal === Approval.name)?.key;
-	if (key === undefined) return undefined;
-	return { taskId: record.id, key, conversationId: record.conversationId, ...(record.memos![questionMemo(key)] as Question), until: until! };
+	const memos = record.memos ?? {};
+	const key = Object.keys(memos).findLast((name) => name.startsWith(QUESTION))?.slice(QUESTION.length);
+	// Where Pi Durable keeps a delivered signal, from the delivery on.
+	if (key === undefined || `pi.signal.${Approval.name}/${key}` in memos) return undefined;
+	return { taskId: record.id, key, conversationId: record.conversationId, ...(memos[questionMemo(key)] as Question) };
 }

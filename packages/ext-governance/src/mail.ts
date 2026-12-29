@@ -47,7 +47,7 @@ export function createMail(vault: Vault, { host, port, security, from, user, pas
 						next();
 					});
 					const { accepted, rejected } = await transport.sendMail({ from, to, subject, text: body, signal: abortSignal }).catch((error) => {
-						if (out && !error.responseCode) error.message += ". The mail server had the whole mail, but did not answer: it may have left.";
+						if (out && !error.responseCode) error.message += ". The whole mail was handed over, but the mail server did not answer: it may have left.";
 						throw error;
 					});
 					// The server takes a message as soon as it takes one of its recipients.

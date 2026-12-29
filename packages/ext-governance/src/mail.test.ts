@@ -130,6 +130,9 @@ test("an address that is not only an address is refused before anybody is asked"
 		"bob@example.com, eve@example.com",
 		"bob,eve@example.com",
 		"bob@example.com,eve",
+		"bob;eve@example.com",
+		"bob@example.com;eve",
+		"eve(bob)@example.com", // a comment: it goes to eve@example.com
 		"bob eve@example.com",
 		"bob@example.com eve",
 		"bob@example.com\r\nBcc: eve@example.com",
@@ -144,10 +147,11 @@ test("an address that is not only an address is refused before anybody is asked"
 	for (const to of [...addresses.map((address) => [address]), ["bob@example.com", "eve"], [], undefined]) {
 		let told = "";
 		const opened = await open(home, [letter({ to }), answers((result) => (told = result))], [mailer(home, port)]);
-		await (await opened.go(JSON.stringify(to) ?? "none")).wait(context);
-		assert.match(told, /\[error\]/, JSON.stringify(to));
-		assert.deepEqual(await opened.governance.pending(opened.harness, context), []);
+		const submission = await opened.go(JSON.stringify(to) ?? "none");
+		const asked = await Promise.race([waiting(opened), submission.wait(context).then(() => undefined)]);
 		await opened.harness.close(context);
+		assert.equal(asked?.preview, undefined);
+		assert.match(told, /\[error\]/, JSON.stringify(to));
 	}
 	assert.deepEqual(reached, []);
 });

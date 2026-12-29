@@ -155,7 +155,8 @@ async function life(seed: number, web: Web): Promise<void> {
 		}
 		await thaw();
 		await daemon.root.submit({ type: "input", content: "the end" }, context);
-		while ((await daemon.harness.inspect(context)).tasks.length) {
+		for (const end = Date.now() + 5_000; (await daemon.harness.inspect(context)).tasks.length; ) {
+			assert.ok(Date.now() < end, `life ${seed} never ends\n${happened.join("\n")}`);
 			for (const request of await pending()) await decide(request, false);
 			answer();
 			await sleep(1);

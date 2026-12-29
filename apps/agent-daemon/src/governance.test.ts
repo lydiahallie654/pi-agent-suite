@@ -49,7 +49,11 @@ const last = (request: TranscriptContext) => JSON.stringify(request.messages.at(
 const call = (name: string, args: Record<string, string>) => fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
 const transcript = async (conversation: Conversation) => (await conversation.entries({ order: "ascending" }, 50, undefined, context)).items.map((entry) => JSON.stringify(entry));
 const until = async (done: () => unknown) => {
-	while (!(await done())) await sleep(10);
+	const end = Date.now() + 3_000; // 自己先放弃，否则用例超时后还在等，测试进程不退出
+	while (!(await done())) {
+		assert.ok(Date.now() < end, `still waiting for ${done}`);
+		await sleep(10);
+	}
 };
 const idle = ({ harness }: Daemon) => until(async () => (await harness.inspect(context)).tasks.length === 0);
 

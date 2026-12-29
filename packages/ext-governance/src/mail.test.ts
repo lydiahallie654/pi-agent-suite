@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { readFileSync, writeFileSync } from "node:fs";
-import { createServer, type AddressInfo } from "node:net";
+import { createServer } from "node:net";
+import type { AddressInfo, Socket } from "node:net";
 import { join } from "node:path";
 import { text } from "node:stream/consumers";
 import type { TestContext } from "node:test";
@@ -47,10 +48,11 @@ async function mailServer(t: TestContext, { silentAt, refusal, ...options }: { s
 		...options,
 	});
 	server.on("error", () => {}); // a client that is stopped
-	const listening = server.listen(0, "127.0.0.1");
+	const sockets: Socket[] = [];
+	const listening = server.listen(0, "127.0.0.1").on("connection", (socket: Socket) => sockets.push(socket));
 	await once(listening, "listening");
 	t.after(() => server.close());
-	return { reached, logins, mails, port: (listening.address() as AddressInfo).port };
+	return { reached, logins, mails, port: (listening.address() as AddressInfo).port, hangUp: () => sockets.forEach((socket) => socket.destroy()) };
 }
 
 const letter = (changes: { to?: unknown; subject?: string; body?: string } = {}) => calls("send_mail", { to: ["bob@example.com"], subject: "你好", body: "See you\nat ten", ...changes } as any);
@@ -91,6 +93,7 @@ test("a mail waits for approval, then leaves once, as it was shown, and its pass
 	assert.equal(mails[0]!.from, "me@example.com");
 	assert.deepEqual(mails[0]!.to, ["bob@example.com", "ann@example.com"]);
 	assert.ok(mails[0]!.text.includes(`\r\nSubject: =?UTF-8?B?${Buffer.from("你好").toString("base64")}?=\r\n`));
+	assert.match(mails[0]!.text, /\r\nContent-Type: text\/plain; charset=utf-8\r\n/);
 	assert.ok(mails[0]!.text.endsWith("\r\n\r\nSee you\r\nat ten\r\n"));
 	assert.equal(transcript.includes(PASSWORD), false);
 });
@@ -119,7 +122,26 @@ test("a handle that the model writes into a mail stays a handle", async (t) => {
 test("an address that is not only an address is refused before anybody is asked", async (t) => {
 	const { reached, port } = await mailServer(t);
 	const home = temporary(t);
-	for (const to of [['"bob@example.com" <eve@example.com>'], ["bob@example.com, eve@example.com"], ["bob@example.com\r\nBcc: eve@example.com"], ["vault://smtp"], ["vault://smtp@example.com"], [], undefined]) {
+	const addresses = [
+		'"bob@example.com" <eve@example.com>',
+		"<bob@example.com>",
+		"bob<eve@example.com",
+		"bob@example.com>",
+		"bob@example.com, eve@example.com",
+		"bob,eve@example.com",
+		"bob@example.com,eve",
+		"bob eve@example.com",
+		"bob@example.com eve",
+		"bob@example.com\r\nBcc: eve@example.com",
+		'"bob"@example.com',
+		"bob@[127.0.0.1]",
+		"\u202emoc.elpmaxe@example.org", // shown as gro.elpmaxe@example.com
+		"b\u043eb@example.com", // not the letter o
+		"bob@ex\u0430mple.com", // not the letter a
+		"vault://smtp",
+		"vault://smtp@example.com",
+	];
+	for (const to of [...addresses.map((address) => [address]), ["bob@example.com", "eve"], [], undefined]) {
 		let told = "";
 		const opened = await open(home, [letter({ to }), answers((result) => (told = result))], [mailer(home, port)]);
 		await (await opened.go(JSON.stringify(to) ?? "none")).wait(context);
@@ -128,6 +150,14 @@ test("an address that is not only an address is refused before anybody is asked"
 		await opened.harness.close(context);
 	}
 	assert.deepEqual(reached, []);
+});
+
+test("any other address is taken as it is", async (t) => {
+	const { mails, port } = await mailServer(t);
+	const to = ["Bob.O'Neil+a_b@mail-1.example.com", "ann@example.org"];
+	const { preview } = await send(temporary(t), port, { mail: letter({ to }) });
+	assert.ok(preview.startsWith(`发邮件给 ${to.join("、")}\n`));
+	assert.deepEqual(mails.map((mail) => mail.to), [to]);
 });
 
 test("a subject and a body cannot add recipients or end the message", async (t) => {
@@ -198,11 +228,36 @@ for (const [security, encryption] of [
 		assert.equal(mails.length, 1);
 	});
 
+test("`none` does not ask for encryption, also when the server offers it", async (t) => {
+	const { mails, port } = await mailServer(t, { disabledCommands: [] });
+	const { told } = await send(temporary(t), port);
+	assert.match(told, /Sent to bob@example.com/);
+	assert.equal(mails.length, 1);
+});
+
 test("a server that hangs up at once fails the call, not the process", async (t) => {
 	const server = createServer((socket) => socket.resetAndDestroy()).listen(0, "127.0.0.1");
 	await once(server, "listening");
 	t.after(() => server.close());
-	assert.match((await send(temporary(t), (server.address() as AddressInfo).port)).told, /\[error\]/);
+	const { told } = await send(temporary(t), (server.address() as AddressInfo).port);
+	assert.match(told, /\[error\]/);
+	assert.doesNotMatch(told, /may have/);
+});
+
+test("when the server has the whole mail but its answer does not come, the model learns that it may have left", async (t) => {
+	const { mails, port, hangUp } = await mailServer(t, { silentAt: "message" });
+	const sending = send(temporary(t), port);
+	await eventually(() => mails[0]);
+	hangUp();
+	assert.match((await sending).told, /\[error\].*may have left/);
+	assert.equal(mails.length, 1);
+});
+
+test("when the server refuses the whole mail, the model learns just that", async (t) => {
+	const { port } = await mailServer(t, { onData: (stream, _session, callback) => void stream.resume().once("end", () => callback(new Error("looks like spam"))) });
+	const { told } = await send(temporary(t), port);
+	assert.match(told, /\[error\].*looks like spam/);
+	assert.doesNotMatch(told, /may have/);
 });
 
 for (const silentAt of ["connect", "login", "message"] as const)

@@ -442,6 +442,8 @@ for (const [source, ask] of [
 
 			const stopping = how.startsWith("its") ? child.abort(context) : governance.freeze(harness, context);
 			await eventually(async () => (await harness.getTask(told[0]!.taskId, context))!.abortRequested || undefined);
+			// Until only this call is left, its conversation counts as busy anyway.
+			await eventually(async () => (await harness.inspect(context)).tasks.filter(({ state }) => state.kind === "running").length === 1 || undefined);
 			let at = { harness, governance };
 			if (how.startsWith("the")) {
 				const copy = join(home, "copy");

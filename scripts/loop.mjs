@@ -168,7 +168,7 @@ const PLAN = "docs/plan.json";
  * hand such a merge may settle a conflict in the plan alone, and only so that the PR changes there what it did before.
  */
 export function onlyCaughtUp(reviewed, head, main, cwd) {
-	const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+	const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 1 << 26, stdio: ["ignore", "pipe", "ignore"] }).trim();
 	const lines = (text) => text.split("\n").filter(Boolean);
 	try {
 		git("merge-base", "--is-ancestor", reviewed, head);
@@ -177,11 +177,12 @@ export function onlyCaughtUp(reviewed, head, main, cwd) {
 	}
 	const byHand = lines(git("rev-list", "--parents", `${reviewed}..${head}`, "--not", main)).flatMap((line) => {
 		const [commit, ...parents] = line.split(" ");
-		// Git compares only a merge of two with what it would have made of it.
-		return parents.length === 2 ? lines(git("show", "--remerge-diff", "--format=", "--name-only", commit)) : ["a commit of its own"];
+		// Git compares only a merge of two with what it would have made of it. Not by --name-only: that leaves out a
+		// conflict that was settled by keeping the file which git had left in place.
+		return parents.length === 2 ? lines(git("show", "--remerge-diff", "--format=", commit)).filter((text) => text.startsWith("diff --git ")) : ["a commit of its own"];
 	});
 	const planned = (at) => lines(git("diff", "-U0", `${main}...${at}`, "--", PLAN)).filter((line) => /^[-+]/.test(line)).join("\n");
-	return byHand.every((path) => path === PLAN) && planned(reviewed) === planned(head);
+	return byHand.every((change) => change === `diff --git a/${PLAN} b/${PLAN}`) && planned(reviewed) === planned(head);
 }
 
 const EXTERNAL_WAIT = 2 * 60 * 60 * 1000;

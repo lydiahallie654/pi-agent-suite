@@ -196,7 +196,7 @@ test("a review still counts after merges of main that nobody had a hand in, but 
 	t.after(() => rmSync(cwd, { recursive: true, force: true }));
 	const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 	const commit = (files) => {
-		for (const [path, text] of Object.entries(files)) writeFileSync(join(cwd, path), text);
+		for (const [path, text] of Object.entries(files)) text === undefined ? rmSync(join(cwd, path)) : writeFileSync(join(cwd, path), text);
 		git("add", "-A");
 		git("commit", "-qm", "x");
 		return git("rev-parse", "HEAD");
@@ -204,10 +204,10 @@ test("a review still counts after merges of main that nobody had a hand in, but 
 	const lines = (...text) => `${text.join("\n")}\n`;
 	git("init", "-qb", "main");
 	mkdirSync(join(cwd, "docs"));
-	commit({ "code.ts": lines("one", "two", "three", "four", "five"), "docs/plan.json": lines("a", "b", "c", "d") });
+	commit({ "code.ts": lines("one", "two", "three", "four", "five"), "docs/plan.json": lines("a", "b", "c", "d"), "旧.ts": "old\n", "gone.ts": "old\n" });
 	git("switch", "-qc", "pr");
 	const earlier = commit({ "code.ts": lines("1", "two", "three", "four", "five"), "docs/plan.json": lines("a", "b done", "c", "d") });
-	const reviewed = commit({ "code.ts": lines("ONE", "two", "three", "four", "five") });
+	const reviewed = commit({ "code.ts": lines("ONE", "two", "three", "four", "five"), "旧.ts": "ours\n", "gone.ts": undefined });
 	git("switch", "-q", "main");
 	commit({ "code.ts": lines("one", "two", "three", "four", "FIVE"), "other.ts": "new\n" });
 	git("switch", "-qc", "elsewhere");
@@ -224,13 +224,20 @@ test("a review still counts after merges of main that nobody had a hand in, but 
 		const head = commit(files);
 		return then ? commit(then) : head;
 	};
-	const counts = (head) => onlyCaughtUp(reviewed, head, "main", cwd);
+	const counts = (head, main = "main") => onlyCaughtUp(reviewed, head, main, cwd);
 	assert.equal(counts(merge(["main"])), true, "a clean merge");
 	assert.equal(counts(merge(["main"], { "code.ts": lines("ONE", "two", "by hand", "four", "FIVE") })), false, "an edit slipped into the merge");
 	assert.equal(counts(merge(["main", "-s", "ours"])), false, "a merge that drops what main has");
 	assert.equal(counts(merge(["main"], {}, { "code.ts": lines("ONE", "two", "three", "4", "FIVE") })), false, "a commit after the merge");
 	assert.equal(counts(merge(["elsewhere"])), false, "a merge of something that is not on main");
 	assert.equal(counts(earlier), false, "a branch that was set back");
+	// Git leaves the changed file in place for these, so keeping it by hand makes no difference to the content.
+	git("switch", "-qc", "deletes", "main");
+	commit({ "旧.ts": undefined });
+	assert.equal(counts(merge(["deletes"]), "deletes"), false, "a file that main deleted is kept");
+	git("switch", "-qc", "edits", "main");
+	commit({ "gone.ts": "theirs\n" });
+	assert.equal(counts(merge(["edits"]), "edits"), false, "a file that the PR deleted is back");
 
 	git("switch", "-q", "main");
 	commit({ "docs/plan.json": lines("a", "b", "c done", "d") });

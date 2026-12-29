@@ -22,13 +22,14 @@ import { loadRoutingPolicy, type RoutingPolicy } from './routing-policy.ts';
 import { MAX_ANCESTORS, openWork, versionDrafts } from './versions.ts';
 import { CONFLICT_EXPIRY_MS, DREAM_REVERTED, disowned, type DreamContext } from './dream-select.ts';
 import type { DreamEdit } from './originals.ts';
-import { MAX_KEPT, mergeSeen, seenOf, sessionOfSource, validHabit, validProfile, validSeen, withSeen, type Habit, type Profile, type SeenPair } from './seen.ts';
+import { MAX_KEPT, mergeSeen, messagesOf, seenOf, sessionOfSource, validHabit, validProfile, validSaid, validSeen, withMessages, withSeen, type Habit, type Profile, type SaidIn, type SeenPair } from './seen.ts';
 import { awaiting, checkProfilePlan, groupHeader, member, onProbe, parseProfileState, probeAfter, probeOf, PROFILE_EVENT_KINDS, recoverClock, restoreStanding, standingOf, undoHeader, undoUnits, validHeader, wentOut, type ProbeOut, type ProfileEventKind, type ProfileHeader, type ProfilePlan, type ProfileState, type Clock } from './profile.ts';
 import { habitId, ownerOf, parseHabitState, sessionDays } from './patterns.ts';
 import { mergeNotice, NOTICE_LINES, parseNoticeMarks, saysSomething, TURNED_DOWN_VERSIONS, type NoticeClock, type NoticeEvent, type NoticeMarks } from './profile-notice.ts';
 import { dayBook, type SourceDay } from './data-days.ts';
 import { appliesHere } from './resident.ts';
 import { saysNothing, stillSaid, withoutRefused } from './refused.ts';
+import { normalized } from './restatement.ts';
 import { addHostTotals, parseHostTotals, type HostTotals } from './host-counts.ts';
 import { copiesIn, KEPT_METADATA, KEPT_TABLES, Overtaken, parseEraseMark, type Erased, type EraseMark } from './erase.ts';
 
@@ -81,6 +82,9 @@ export interface DurableMemory {
 	 * Habits are counted over these (see patterns.ts). Missing means only its own source said it.
 	 * Older releases ignore the field and carry it through their edits. */
 	seen?: SeenPair[];
+	/** The person's own messages that said it, when more than one did (btnalit/pi-memory-evolution#177): the entry
+	 * check reads each once, so a rule said again is judged again. */
+	said?: SaidIn[];
 	/** On a habit dreaming found from other records: what it rests on (see patterns.ts). */
 	habit?: Habit;
 	/** When the person said this record is not their own words (`/memory notmine`), as on a brief
@@ -739,7 +743,8 @@ export class MemoryStore {
 			if (!prior || memory.habit) return memory;
 			const had = restored?.get(memory.id);
 			if (had) return withSeen(memory, had);
-			if (memory.evidence?.basis === "manual_correction" && fingerprint(memory.content) !== fingerprint(prior.content)) return { ...memory, seen: [] };
+			if (memory.evidence?.basis === "manual_correction" && fingerprint(memory.content) !== fingerprint(prior.content)) return { ...memory, seen: [], said: undefined };
+			memory = withMessages(memory, [...messagesOf(prior), ...messagesOf(memory)]);
 			let pairs = mergeSeen(seenOf(prior), seenOf(memory));
 			const session = memory.sourceEntryId !== prior.sourceEntryId ? sessionOfSource(memory.sourceEntryId) : undefined;
 			if (session) pairs = mergeSeen(pairs, [[session, memory.updatedAt.slice(0, 10)]]);
@@ -1080,6 +1085,14 @@ export class MemoryStore {
 				if (active(current) && JSON.stringify(current.searchTerms) !== JSON.stringify(searchTerms))
 					after.set(memory.id, { ...current, searchTerms, revision: memory.revision + 1 });
 			};
+			// What the person says again is theirs as much as the first time, whether or not the reply names the record
+			// (btnalit/pi-memory-evolution#177). Only a message they typed, never a summary or another program's.
+			const typed = run.source.kind === "user" && !run.source.automated && !this.disownedSessions().has(sessionOfSource(run.source.id) ?? "");
+			const sayAgain = (old: DurableMemory) => after.set(old.id, { ...after.get(old.id) ?? old, sourceEntryId: run.source.id,
+				updatedAt: run.source.createdAt, evidence: incoming, status: "provisional", revision: old.revision + 1, seen: seenOf(old),
+				said: [...messagesOf(old), ...typed ? [[run.source.id, run.source.createdAt] as SaidIn] : []] });
+			const restates = (old: DurableMemory | undefined): old is DurableMemory => !!old && typed && !targets.has(old.id) && active(after.get(old.id) ?? old)
+				&& old.layer !== "pinned" && mayReplace(old, incoming) && Date.parse(old.updatedAt) <= Date.parse(run.source.createdAt);
 			for (const [position, claim] of claims.entries()) {
 				const index = salvage.indices[position] ?? position;
 				if (run.source.kind === "progress" && !claim.replaces) { ignored++; continue; }
@@ -1116,8 +1129,7 @@ export class MemoryStore {
 						// about it confirms it - the stronger signal worth less than the weaker one.
 						reaffirmed.add(old.id);
 						quoteOn(old, claim.quote);
-						if (run.source.kind !== "summary" && mayReplace(old, incoming)) after.set(old.id, { ...old, sourceEntryId: run.source.id,
-							updatedAt: run.source.createdAt, evidence: incoming, status: "provisional", revision: old.revision + 1 });
+						if (run.source.kind !== "summary" && mayReplace(old, incoming)) sayAgain(old);
 						annotate(old, claim.searchTerms); continue;
 					}
 					// Reclassified word for word: the text is not superseded, only filed anew, so it is neither
@@ -1154,10 +1166,14 @@ export class MemoryStore {
 					if (next) { stage(next); quoteOn(next, claim.quote); }
 					else {
 						const same = run.memories.find((m) => m.kind === claim.kind && fingerprint(m.content) === fingerprint(claim.content));
+						if (restates(same)) sayAgain(same);
 						annotate(same, claim.searchTerms); quoteOn(same, claim.quote);
 					}
 				}
 			}
+			// The very message a record was learned from says it again, also where the reply leaves it out as unchanged.
+			if (typed) for (const old of run.memories) if (!after.has(old.id) && restates(old)
+				&& messagesOf(old).some(([id]) => normalized(this.sourceContent(id)?.content ?? "") === normalized(run.source.content))) sayAgain(old);
 			const kept = this.keepQuotes(run, quoted, quotes, after);
 			// Aliases for a shown record the reply left standing. The only other way a record gains them
 			// is a claim that repeats its content word for word, and models do not copy a record out to
@@ -2913,7 +2929,7 @@ function isMemory(value: unknown): value is DurableMemory {
 		&& (m.supersededBy === undefined || (typeof m.supersededBy === "string" && !!m.supersededBy && m.supersededBy.length <= 512 && m.supersededBy !== m.id))
 		&& (m.mergedFrom === undefined || (Array.isArray(m.mergedFrom) && m.mergedFrom.length <= 8 && m.mergedFrom.every((id) => typeof id === "string" && !!id && id.length <= 512)))
 		&& (m.conflictsWith === undefined || (Array.isArray(m.conflictsWith) && m.conflictsWith.length <= 8 && m.conflictsWith.every((id) => typeof id === "string" && !!id && id.length <= 512 && id !== m.id)))
-		&& validSeen(m.seen) && validHabit(m.habit)
+		&& validSeen(m.seen) && validSaid(m.said) && validHabit(m.habit)
 		&& validProfile(m.profile)
 		&& (m.notMine === undefined || (typeof m.notMine === "string" && Number.isFinite(Date.parse(m.notMine))))
 		&& (m.quotes === undefined || validQuotes(m.quotes))

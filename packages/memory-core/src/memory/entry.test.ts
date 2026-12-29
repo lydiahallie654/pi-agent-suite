@@ -654,7 +654,7 @@ test('a claimed replacement nothing can be shown for is not asked about: it wait
 	assert.deepEqual(Object.keys(parseHabitState(s.habitState())!.replaced!), [yarn.id]);
 	// A session that counts but has no words of its own to show is judged with nothing said.
 	const why: string[] = [], pattern = { key: 'n', owner: 'local', statement: 'x', cites: [] } as Pattern;
-	const asked = { pattern, id: 'habit:n', said: false, fixed: false, claims: ['old'], count: { said: new Map([['b3', '2026-01-01']]), basis: [] } } as unknown as Asked;
+	const asked = { pattern, id: 'habit:n', said: false, fixed: false, claims: ['old'], count: { said: new Map([['b3', '2026-01-01']]), basis: [], heard: [] } } as unknown as Asked;
 	assert.equal(hopeless(asked, { rows: [], silent: ['b3'] }, (w) => why.push(w)), true);
 	assert.deepEqual([pattern.check!.claims, pattern.check!.no, why], [{ old: ['b3'] }, ['b3'], [HELD.kept]]);
 }));
@@ -812,7 +812,7 @@ test('a merged record speaks for each session with that session\'s own record; a
 test('a record the person corrected speaks with what they typed, not with the message it was first taken from', () => {
 	const fixed = record('Run the tests before a merge, not before a push', 'a', 1, { sourceEntryId: 'user:a:x', evidence: { basis: 'manual_correction', method: 'manual', sourceId: 'user:a:x', at: `${DAY(2)}T10:00:00.000Z` } });
 	const found = testify(fixed.content, [['a', 1]], [fixed], reader([fixed], {}, { source: () => 'Run the tests before every push.' }));
-	assert.deepEqual(found.rows.map((r) => [r.text, r.message, r.own]), [[fixed.content, fixed.content, fixed.id]]);
+	assert.deepEqual(found.rows.map((r) => [r.text, r.message, r.own]), [[fixed.content, fixed.content, [fixed.id]]]);
 });
 
 test('what a record said before the person corrected it, merged by dreaming or not, is nobody\'s any more', () => {
@@ -879,15 +879,15 @@ test('the room is shared: at most forty records each, the first three always, th
 	assert.equal(entryInput([{ asked: a, evidence: { rows, silent: [] } }, { asked: b, evidence: { rows, silent: [] } }], [], 1300).left.length, 1);
 	// A long message is cut to what is nearest, with what stands beside it.
 	const long = `${'We looked at the parser again today. '.repeat(20)}\nWrite the plan first.\nJust this time.\n${'The lexer can wait until Monday. '.repeat(20)}`;
-	const cut = [...entryInput([{ asked: a, evidence: { rows: [{ ...rows[0]!, own: 'x', message: long }], silent: [] } }], []).input.matchAll(/"message":"([^"]*)"/gu)][0]![1]!;
+	const cut = [...entryInput([{ asked: a, evidence: { rows: [{ ...rows[0]!, own: ['x'], message: long }], silent: [] } }], []).input.matchAll(/"message":"([^"]*)"/gu)][0]![1]!;
 	assert.ok(cut.length <= 600 && cut.includes('Write the plan first. … Just this time.'), cut);
-	const own = rows.map((r, i) => i === 5 ? { ...r, own: 'x', message: 'Write the plan first, always.' } : r);
+	const own = rows.map((r, i) => i === 5 ? { ...r, own: ['x'], message: 'Write the plan first, always.' } : r);
 	assert.ok([...entryInput([{ asked: a, evidence: { rows: own, silent: [] } }], []).candidates.get('c1')!.rows.values()].some((r) => r.own));
 });
 
 test('the reply is checked: a line it was not shown, a missing answer and no list are no answer; a quote must be in a message of a session that says it', () => {
 	const records = [record('Ship on Tuesday', 'a', 1), record('Ship on Tuesday, always', 'b', 9)];
-	const rows = [{ session: 'a', day: DAY(1), text: 'Ship on Tuesday' }, { session: 'b', day: DAY(9), text: 'Ship on Tuesday', message: 'We ship on Tuesday, always. 以后都周二发。', own: 'x' }];
+	const rows = [{ session: 'a', day: DAY(1), text: 'Ship on Tuesday' }, { session: 'b', day: DAY(9), text: 'Ship on Tuesday', message: 'We ship on Tuesday, always. 以后都周二发。', own: ['x'] }];
 	const line: EntryLine = { key: 'k', statement: 'Never ship on Friday', applies: GLOBAL };
 	const call = entryInput([asked('Ship on Tuesday', records), asked('Ship on Tuesday', records)].map((a) => ({ asked: a, evidence: { rows, silent: [] } })), [line]);
 	const read = (...v: object[]) => [...judgeEntries(JSON.stringify({ candidates: v }), call).values()];
@@ -900,7 +900,7 @@ test('the reply is checked: a line it was not shown, a missing answer and no lis
 	assert.equal(says({ states: ['r1'] }), undefined, 'not from a session that does not say it');
 	assert.equal(says({ says: 'Ship on Tuesday, for ever' }), undefined);
 	// It is the wording as it was corrected that the words must speak of.
-	const dates = [{ session: 'a', day: DAY(1), text: 'Use pnpm for installs of the date library', message: 'Always sort the date library first. Install with pnpm.', own: 'x' }];
+	const dates = [{ session: 'a', day: DAY(1), text: 'Use pnpm for installs of the date library', message: 'Always sort the date library first. Install with pnpm.', own: ['x'] }];
 	const narrowed = entryInput([{ asked: asked('Use pnpm for installs of the date library', records), evidence: { rows: dates, silent: [] } }], []);
 	const [off] = judgeEntries(JSON.stringify({ candidates: [{ ...ok, statement: 'Use pnpm for installs', states: ['r1'], part: [], says: 'Always sort', replaces: [] }] }), narrowed).values();
 	assert.ok(typeof off === 'object');

@@ -4,7 +4,7 @@ import { MAX_CLAIM_CHARS, MIN_CLAIM_CHARS } from "./limits.ts";
 import { clipBytes, fingerprint, redact } from "./privacy.ts";
 import { isPathScope } from "./origin.ts";
 import { jsonValue } from "./output.ts";
-import { MAX_HABIT_CITES, mergeSeen, seenOf, sessionOfSource, type Habit, type SeenPair } from "./seen.ts";
+import { hearings, MAX_HABIT_CITES, mergeSeen, seenOf, sessionOfSource, type Habit, type SeenPair } from "./seen.ts";
 import { appliesOf, clockOf, GLOBAL, ownSession, standing, type Applies, type DayBook, type Standing } from "./data-days.ts";
 import { disowned } from "./dream-select.ts";
 import { quotesOf } from "./quality.ts";
@@ -135,8 +135,8 @@ export interface Check {
 	part?: string[];
 	/** The sessions that do not say it: they never count for this pattern again (I17). */
 	no?: string[];
-	/** The records of the person's own words the check was shown: one it has not seen is asked about, also in a
-	 * session already judged by its summary. */
+	/** The records of the person's own words the check was shown, and the messages that said one again (`hearings`):
+	 * one it has not seen is asked about, also in a session already judged by its summary. */
 	heard?: string[];
 	/** The person's words that lay it down as a rule, found in their own message, and the session of it. */
 	says?: { session: string; text: string };
@@ -563,14 +563,14 @@ export const wholly = (firstDays: readonly string[], inPart: number): boolean =>
 /** A pattern as the host counted it: what the habit record carries, whether it passes, the scope its
  * newest record is in, where it applies, its evidence days and its place on that clock. */
 /** `basis`: the records it cites that the person said outright and still stand (I5, `stands`), the ids
- * that now carry them; `basisSaid`, their own sessions, and `basisLast`, the latest first day of those.
+ * that now carry them; `heard`, those and the messages that said one again (`hearings`); `basisSaid`, their own sessions, and `basisLast`, the latest first day of those.
  * `before`: they said all of it before they last turned the pattern down (`turnedDownFrom`). */
 /** `heldBack`: sessions its records were said in that did not count because the resident block may have
  * echoed them there and the person's own words were not found (F17, `countsIn`). `unvouched`: it counts a
  * session that showed the block, and none of the records it rests on is the person's own words or carries a
  * quote of theirs: it may stay in the profile on that, but not come in (F17 convention 5, `vouched`). */
 /** `said`: the sessions counted, each with its first day. */
-export interface Count { habit: Habit; pass: boolean; said: ReadonlyMap<string, string>; scope?: string; applies: Applies; evidence: string[]; standing: Standing; basis: string[]; basisSaid: string[]; basisLast?: string; before?: true; heldBack?: number; unvouched?: true }
+export interface Count { habit: Habit; pass: boolean; said: ReadonlyMap<string, string>; scope?: string; applies: Applies; evidence: string[]; standing: Standing; basis: string[]; heard: string[]; basisSaid: string[]; basisLast?: string; before?: true; heldBack?: number; unvouched?: true }
 /** The person's own sessions the records `cites` names were said in, each on its first day, as
  * `countPattern` counts a pattern's evidence: each record followed through merges to the one that
  * stands now, habit material of `owner`; less the sessions the entry check found not to say it (`p`). The
@@ -717,6 +717,6 @@ export function countPattern(p: Pattern, byId: ReadonlyMap<string, DurableMemory
 	const basisLast = [...basis].flatMap((m) => said(m).map(([s, day]) => book.firstDay.get(s) ?? day)).sort().at(-1);
 	const from = turnedDownFrom(p), before = !!from && basis.size > 0 && ![...basis].some((m) => saidSince(m, said(m), from, book));
 	return { habit, pass: enough(firstOf.values()) && !place.gone, said: firstOf,
-		scope: cites.at(-1)?.scope, applies, evidence, standing: place, basis: keptBasis.map((m) => m.id), basisSaid: [...new Set([...basis].flatMap((m) => said(m).map(([s]) => s)))], ...(basisLast ? { basisLast } : {}), ...(before ? { before } : {}),
+		scope: cites.at(-1)?.scope, applies, evidence, standing: place, basis: keptBasis.map((m) => m.id), heard: keptBasis.flatMap(hearings), basisSaid: [...new Set([...basis].flatMap((m) => said(m).map(([s]) => s)))], ...(basisLast ? { basisLast } : {}), ...(before ? { before } : {}),
 		...(heldBack ? { heldBack } : {}), ...(unvouched ? { unvouched: true as const } : {}) };
 }

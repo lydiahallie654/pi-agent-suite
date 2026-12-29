@@ -7,7 +7,7 @@ import { extractStructuredMemories } from "./extractor.ts";
 import { active, disowned } from "./dream-select.ts";
 import { ungrounded } from "./dream-contract.ts";
 import { quotedIn } from "./quality.ts";
-import { sessionOfSource } from "./seen.ts";
+import { hearings, messagesOf, sessionOfSource, type SaidIn } from "./seen.ts";
 import { CJK, SMALL, halvesOf, saysNoTo } from "./halves.ts";
 import { appliesOf, GLOBAL, type Applies, type DayBook } from "./data-days.ts";
 import { enough, fold, follow, habitId, HABIT_KINDS, isCandidate, MAX_CHECK_FAILURES, sessionDays, stated, tidyCheck, turnedDownFrom, VOTES, wholly, type Check, type HabitState, type Pattern } from "./patterns.ts";
@@ -67,9 +67,9 @@ const BORROWED = 0.15;
 /** How close a line of the session's own summary must be to such a record to stand for it. */
 const OWN_LINE = 0.3;
 
-/** What one session said for a candidate. `message`: the person's own message, whole. `own`: the record of
- * their own words it is. */
-export interface Testimony { session: string; day: string; text: string; message?: string; own?: string }
+/** What one session said for a candidate. `message`: the person's own message, whole. `own`: what of a
+ * record of their own words it is (`hearings`). */
+export interface Testimony { session: string; day: string; text: string; message?: string; own?: string[] }
 /** What a candidate rests on: each session's words, and the sessions nothing can be shown for, which do not
  * testify. */
 export interface Evidence { rows: Testimony[]; silent: string[] }
@@ -85,6 +85,12 @@ export interface Reader {
 	/** Whether the person forgot or corrected a record that said exactly this. */
 	turnedDown: (text: string) => boolean;
 }
+
+/** What of `m` the check reads with these messages of it: the first that said it stands for the record itself. */
+const heardIn = (m: DurableMemory, typed: readonly SaidIn[]): string[] => {
+	const again = new Set(hearings(m).slice(1)), ids = typed.map(([id]) => again.has(id) ? id : m.id);
+	return ids.length ? [...new Set(ids)] : [m.id];
+};
 
 /** A text cut at its line ends and full stops. */
 const sentences = (text: string): string[] => text.split(/\r?\n|(?<=[。！？])|(?<=[.!?])\s+/u).map((line) => line.trim()).filter(Boolean);
@@ -141,11 +147,14 @@ export function testimony(statement: string, sessions: ReadonlyMap<string, strin
 		const text = wordsOf(o, read);
 		if (!text) continue;
 		// A correction is typed by the person as the record itself, whichever session says it since.
-		const own = stated(r) && !r.notMine && (r.evidence!.basis === "manual_correction" || sessionOfSource(r.sourceEntryId) === o.session);
-		const message = !own ? undefined : r.evidence!.basis === "manual_correction" ? r.content : read.quote(r.sourceEntryId);
-		const since = !!from && !!message && Date.parse(r.evidence!.at) > Date.parse(from);
+		const corrected = r.evidence?.basis === "manual_correction", typed = messagesOf(r).filter(([id]) => sessionOfSource(id) === o.session);
+		const own = stated(r) && !r.notMine && (corrected || typed.length > 0);
+		const later = (at: string) => !!from && Date.parse(at) > Date.parse(from), again = typed.filter(([, at]) => later(at));
+		// Every time they typed it in that session (btnalit/pi-memory-evolution#177): the last may only touch on what the first laid down.
+		const message = !own ? undefined : corrected ? r.content : (again.length ? again : typed).flatMap(([id]) => read.quote(id) ?? []).join("\n") || undefined;
+		const since = !!message && (corrected ? later(r.evidence!.at) : again.length > 0);
 		const rank = Number(own) * 2 + Number(since) + containment(features(text), wanted), known = best.get(o.session);
-		if (!known || rank > known.rank) best.set(o.session, { rank, since, row: { session: o.session, day, text, ...(message ? { message } : {}), ...(own ? { own: m.id } : {}) } });
+		if (!known || rank > known.rank) best.set(o.session, { rank, since, row: { session: o.session, day, text, ...(message ? { message } : {}), ...(own ? { own: heardIn(m, typed) } : {}) } });
 	}
 	if ([...best.values()].some((b) => b.since)) for (const b of best.values()) if (!b.since) delete b.row.message;
 	return { rows: [...best.values()].map(({ row }) => row).sort((a, b) => a.day.localeCompare(b.day) || a.session.localeCompare(b.session)),
@@ -163,8 +172,8 @@ export interface EntryCall extends EntryInput { quoted: ReadonlySet<string> }
 
 /** Whether it still has to be judged on this session: never judged, or judged before the person's own words in
  * it were there to read. */
-const unread = (c: Check | undefined, session: string, own?: string): boolean =>
-	!(c?.yes?.includes(session) || c?.part?.includes(session) || c?.no?.includes(session)) || (own !== undefined && !c?.heard?.includes(own));
+const unread = (c: Check | undefined, session: string, own: readonly string[] = []): boolean =>
+	!(c?.yes?.includes(session) || c?.part?.includes(session) || c?.no?.includes(session)) || own.some((id) => !c?.heard?.includes(id));
 
 /** One call's input: the candidates with their records, oldest first, beside the lines of the profile that hold
  * where one of them would. The room is shared a record at a time, so a candidate with many sessions leaves some
@@ -212,7 +221,7 @@ export function entryInput(asked: readonly { asked: Asked; evidence: Evidence }[
 	const sent = open.map(({ asked: a, evidence, kept }) => {
 		const id = `c${candidates.size + 1}`, rows = new Map<string, Testimony>();
 		const records = evidence.rows.filter((r) => kept.includes(r)).map((r) => { const label = `r${++n}`; rows.set(label, r); return { ...show(a, r), id: label }; });
-		candidates.set(id, { asked: a, rows, silent: evidence.silent, unshown: evidence.rows.flatMap((r) => r.own && !kept.includes(r) ? [r.own] : []) });
+		candidates.set(id, { asked: a, rows, silent: evidence.silent, unshown: evidence.rows.flatMap((r) => r.own && !kept.includes(r) ? r.own : []) });
 		const replacing = a.claims.map((key) => labelOf.get(key)).filter((l): l is string => !!l);
 		return { id, statement: a.pattern.statement, scope: where(a.count.applies), ...(a.fixed ? { fixed: true } : {}), ...(replacing.length ? { replacing } : {}), records };
 	});
@@ -428,7 +437,7 @@ export function settleEntries(call: EntryInput, verdicts: ReadonlyMap<string, Ve
 		if (!call.candidates.get(label)!.asked.pattern.check?.asks?.over?.includes(keyOf(older))) continue;
 		if (at(label) > at(older)) gone.add(older); else s.aside(HELD.earlier);
 	}
-	for (const label of gone) { const { pattern, count } = call.candidates.get(label)!.asked; pattern.check = { heard: [...count.basis] }; }
+	for (const label of gone) { const { pattern, count } = call.candidates.get(label)!.asked; pattern.check = { heard: [...count.heard] }; }
 	/** What an earlier candidate turned out to be, for one that says the same. */
 	const became = new Map<string, { into: Pattern } | { under: string }>();
 	const applies = new Map([...call.candidates].map(([label, { asked }]) => [label, asked.count.applies]));
@@ -440,7 +449,7 @@ export function settleEntries(call: EntryInput, verdicts: ReadonlyMap<string, Ve
 		// A statement of the person's own that is no rule keeps its words, and only that it was read. What the habit call
 		// found is inferred, whatever words of theirs the check finds in it: those have a pattern of their own (F43).
 		const no = byVote(asked) && !v.says, says = p.own || asked.fixed ? v.says : undefined;
-		c.heard = [...c.heard ?? [], ...asked.count.basis.filter((id) => !sent.unshown.includes(id))];
+		c.heard = [...c.heard ?? [], ...asked.count.heard.filter((id) => !sent.unshown.includes(id))];
 		if (!asked.fixed) { if (!no) p.statement = v.statement; c.yes = judged.yes; c.part = judged.part; c.no = judged.no; if (judged.fresh) delete c.says; }
 		if (says) { c.says = says; s.lasting.add(p.key); }
 		if (v.unfound) s.aside(HELD.unfound);
@@ -556,7 +565,7 @@ export function hopeless(a: Asked, evidence: Evidence, aside: (why: string) => v
 	const c = a.pattern.check, { rows, silent } = evidence;
 	if (byVote(a)) return !rows.some((r) => r.message);
 	if (rows.length && ((a.said && rows.some((r) => r.message)) || a.claims.length || enough(rows.map((r) => r.day)))) return false;
-	a.pattern.check = { ...c, no: [...c?.no ?? [], ...silent], heard: [...c?.heard ?? [], ...a.count.basis],
+	a.pattern.check = { ...c, no: [...c?.no ?? [], ...silent], heard: [...c?.heard ?? [], ...a.count.heard],
 		...(a.claims.length ? { claims: { ...c?.claims, ...Object.fromEntries(a.claims.map((key) => [key, [...a.count.said.keys()]])) } } : {}) };
 	aside(a.claims.length ? HELD.kept : HELD.few);
 	return true;

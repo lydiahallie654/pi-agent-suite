@@ -34,6 +34,13 @@ export const subjects = (text: string): string[] => [...new Set([...tokens(text)
 export const everyday = (word: string): boolean => CJK.test(word) && [...word].every((character) => COMMON.has(character));
 
 /**
+ * Whether a term tells what a text is about. 有问题 hardly does, as each of its words may be in any text, nor does 不要,
+ * made of everyday characters. So are names such as 可可, but those mostly have one of them twice. Not to drop a term by:
+ * 开始时间 and 去哪儿 may be what it is about.
+ */
+export const telling = (term: string): boolean => tokens(term).some((word) => !COMMON.has(word)) && (!everyday(term) || /^(.)\1$/u.test(term));
+
+/**
  * Whether a text says a term: every word of it, in any English form and wherever it stands. 数据库的端口 says 数据库端口,
  * and "deploying the invoices" says "deploy invoice", but 今天天气 does not say 天天. A Chinese term of three characters or
  * more is said wherever it is written: the dictionary finds no 路由器 in 路由器重启.

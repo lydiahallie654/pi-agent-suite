@@ -1,7 +1,7 @@
 import type { Usage } from "@earendil-works/pi-ai";
 import { ask, listIn, UnreadableReply, type MemoryHost } from "./host.ts";
 import type { Memory, MemoryKind, MemoryStore, Message, NewMemory } from "./store.ts";
-import { day, ends, subjects } from "./words.ts";
+import { day, ends, subjects, telling } from "./words.ts";
 
 const BATCH_BYTES = 24_000;
 const BATCH_MESSAGES = 8;
@@ -103,9 +103,12 @@ function apply(store: MemoryStore, item: Record<string, unknown>, said: Readonly
 	}
 	const memory = asMemory(item);
 	if (!memory) return "dropped";
-	const id = store.add({ ...memory, evidence: [evidence] });
-	// Two items may each correct a part of one record: the first retires it.
 	const replaces = [item.replaces].flat().filter((old): old is number => records.has(old as number));
+	// Nothing but its terms brings a memory back, so one that came without any that tell its topic goes by what it says too.
+	const terms = memory.terms.some(telling) ? memory.terms : [...memory.terms, ...subjects(memory.content).filter(telling)];
+	// A correction comes back for all that brings back what it corrects, a Dream having changed that meanwhile or not.
+	const id = store.add({ ...memory, terms: [...new Set([...terms, ...replaces.flatMap((old) => store.memory(old)!.terms)])], evidence: [evidence] });
+	// Two items may each correct a part of one record: the first retires it.
 	for (const old of replaces) if (store.inUse(old)) store.retire(old, id);
 	return replaces.length ? "replaced" : "added";
 }

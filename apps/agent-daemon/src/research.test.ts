@@ -46,7 +46,11 @@ async function start(t: TestContext, researcher: FauxResponseFactory) {
 const hang: FauxResponseFactory = (_request, options) => new Promise((_resolve, reject) => options?.signal?.addEventListener("abort", () => reject(new Error("aborted"))));
 
 const until = async (done: () => unknown) => {
-	while (!(await done())) await sleep(10);
+	const end = Date.now() + 3_000; // 自己先放弃，否则用例超时后还在等，测试进程不退出
+	while (!(await done())) {
+		assert.ok(Date.now() < end, `still waiting for ${done}`);
+		await sleep(10);
+	}
 };
 
 test("research runs in its own conversation with only the web tools, and its findings come back as their own kind", { timeout: 20_000 }, async (t) => {

@@ -243,8 +243,8 @@ test("while the vault cannot be read, nobody gets output that was not swept", as
 test("the command line stores what it reads from stdin", (t) => {
 	const home = temporary(t);
 	const cli = fileURLToPath(new URL("vault.cli.ts", import.meta.url));
-	const out = execFileSync(process.execPath, [cli, home, "smtp"], { input: `${SECRET}\n`, encoding: "utf8" });
+	const out = execFileSync(process.execPath, [cli, home, "smtp"], { input: `${SECRET}\n`, encoding: "utf8", timeout: 20_000, killSignal: "SIGKILL" });
 	assert.equal(out, "Stored vault://smtp\n");
 	assert.equal(new Vault(join(home, "vault")).reveal("vault://smtp"), SECRET);
-	assert.throws(() => execFileSync(process.execPath, [cli, home], { input: SECRET, stdio: "pipe" }), /Usage/);
+	assert.throws(() => execFileSync(process.execPath, [cli, home], { input: SECRET, stdio: "pipe", timeout: 20_000, killSignal: "SIGKILL" }), /Usage/);
 });

@@ -21,7 +21,7 @@ test("A1: captures, learns, recalls, dreams and undoes where no package is insta
 	const directory = temporary(t);
 	cpSync(import.meta.dirname, join(directory, "src"), { recursive: true });
 	writeFileSync(join(directory, "package.json"), '{ "type": "module" }');
-	assert.equal(execFileSync(process.execPath, ["src/acceptance.child.ts", "flow"], { cwd: directory, env: {}, encoding: "utf8" }), "flow done\n");
+	assert.equal(execFileSync(process.execPath, ["src/acceptance.child.ts", "flow"], { cwd: directory, env: {}, encoding: "utf8", timeout: 20_000, killSignal: "SIGKILL" }), "flow done\n");
 });
 
 test("A2: a Dream killed while it merges leaves no half batch, and goes on without merging anything twice", { timeout: 20_000 }, async (t) => {
@@ -53,7 +53,7 @@ test("A2: a Dream killed while it merges leaves no half batch, and goes on witho
 	const rest = before.slice(40).map(({ content }) => content);
 	assert.deepEqual(active().map(({ content }) => content).sort(), [...batch, ...rest].sort(), "the first batch is there, and nothing of the second");
 
-	const result = JSON.parse(execFileSync(process.execPath, [program, "dream", file], { encoding: "utf8" }));
+	const result = JSON.parse(execFileSync(process.execPath, [program, "dream", file], { encoding: "utf8", timeout: 20_000, killSignal: "SIGKILL" }));
 	assert.deepEqual([result.id, result.finished, result.merged], [1, true, 10], "the same program started again finishes the same Dream");
 	assert.deepEqual(active().map(({ content }) => content).sort(), Array.from({ length: 30 }, (_, i) => pair(i)).sort());
 	assert.ok(active().every(({ evidence }) => evidence.length === 2));

@@ -17,7 +17,16 @@
 		{ "id": "A9", "phase": 3, "what": "无增量巡检：方案第 7 节 #9" },
 		{ "id": "A10", "phase": 4, "what": "Skill 草案、热生效与回滚：方案第 7 节 #10，以及第 8 节 Phase 4 的积累真实样本后自动产出" },
 		{ "id": "A11", "phase": 3, "what": "手机与浏览器端闭环：方案第 8 节 Phase 3" },
-		{ "id": "A12", "phase": 4, "what": "预算优先级压测：方案第 8 节 Phase 4，优先级见第 4.3 节" }
+		{ "id": "A12", "phase": 4, "what": "预算优先级压测：方案第 8 节 Phase 4，优先级见第 4.3 节" },
+		{ "id": "A13", "phase": 5, "what": "派活、回报与崩溃：方案第 7 节 #11" },
+		{ "id": "A14", "phase": 5, "what": "用户直接和 Thread 说话：方案第 7 节 #12" },
+		{ "id": "A15", "phase": 5, "what": "同时最多 2 个 Thread：方案第 7 节 #13" },
+		{ "id": "A16", "phase": 5, "what": "项目里急停与解冻：方案第 7 节 #14" },
+		{ "id": "A17", "phase": 5, "what": "个人记忆与项目记忆隔离：方案第 7 节 #15" },
+		{ "id": "A18", "phase": 5, "what": "open_pr 只认审批：方案第 7 节 #16" },
+		{ "id": "A19", "phase": 5, "what": "worktree 清理与交付物：方案第 7 节 #17" },
+		{ "id": "A20", "phase": 5, "what": "不启用时一切照旧：方案第 7 节 #18" },
+		{ "id": "A21", "phase": 5, "what": "桌面与手机浏览器走通提需求到 PR：方案第 8 节 Phase 5" }
 	],
 	"tasks": [
 		{ "id": "P0-1", "phase": 0, "what": "搭建 L5 自动开发环境", "exits": ["E1"], "done": true },
@@ -41,7 +50,7 @@
 		{ "id": "P2-10", "phase": 2, "what": "agent-daemon 装齐扩展：suite.yaml 配了邮箱才有 send_mail，而且必须装有 ext-governance；ext-memory 装在 ext-governance 之前，启动和解冻时补建每日 Dream；测试看住主会话与调研会话各自有哪些扩展和工具，漏装 ext-governance 时要红。场景：有调用正在等审批时，把 ext-governance 从 suite.yaml 裁掉再重启，它不能就这样执行", "exits": ["A7", "A8"], "needs": ["P2-7", "P2-9", "P2-11"] },
 		{ "id": "P2-8", "phase": 2, "what": "agent-daemon 阶段验收：在装齐扩展的常驻进程上跑通 A3、A5、A6、A7、A8", "exits": ["A3", "A5", "A6", "A7", "A8"], "needs": ["P2-10"] },
 		{ "id": "P3-1", "phase": 3, "what": "ext-autonomy Goal 与工作区：建 packages/ext-autonomy；在主会话里新建、修改、停用 Goal；每个 Goal 一个 ownerless 子会话，GoalDoc 存在其中并随对话原子提交，含要看的网址；目录分 NOTES.md、files/、hidden_files/，系统不写 NOTES.md。场景：新建途中 SIGKILL 不留半个 Goal；同名、slug 非法或带路径穿越；两个会话同时改同一个 Goal；主会话被中止时 Goal 会话的待批项还在；新会话默认没有模型却带全部工具，要显式配置；人正在改 NOTES.md", "exits": ["A9", "A11"] },
-		{ "id": "P3-2", "phase": 3, "what": "ext-autonomy 日预算与熔断：花费取自 pi-durable 的用量统计；全套件共用一个日预算，按方案 4.3 的优先级让低优先级先停；AUTH_DENIED、RATE_LIMIT 不重试，脚本连续失败 3 次熔断并告警。场景：两个任务同时扣减；跨日；重启不清零；模型不报 usage；前台对话不因后台或 Side Chat 花光预算而停；熔断后人工恢复", "exits": ["A9"] },
+		{ "id": "P3-2", "phase": 3, "what": "ext-autonomy 日预算与熔断：花费取自 pi-durable 的用量统计；全套件共用一个日预算，每次请求模型前都查，按方案 4.3 的优先级让低优先级先停；AUTH_DENIED、RATE_LIMIT 不重试，脚本连续失败 3 次熔断并告警。场景：两个任务同时扣减；跨日；重启不清零；模型不报 usage；前台对话不因后台或 Side Chat 花光预算而停；熔断后人工恢复", "exits": ["A9"] },
 		{ "id": "P3-3", "phase": 3, "what": "ext-autonomy 巡检 preflight：定时任务 suite.proactive_sweep，零 token；查急停、安静时段、预算，再跑探针；第一个探针看 Goal 的网址内容有没有变，抓网页的部分从 agent-daemon 的 web.ts 抽出来由宿主传入，比较整页内容；时间窗用 croner；hidden_files/ 的日志留 14 天。场景：探针抛错、超时、返回过大；存 cursor 前崩溃；休眠中急停再解冻；停机错过几个窗口只补一次；夏令时切换；上一轮没跑完，或 Goal 会话还在等审批；Goal 已停用", "exits": ["A9"], "needs": ["P3-1", "P3-2"] },
 		{ "id": "P3-4", "phase": 3, "what": "ext-autonomy 巡检 deliberate：有增量才唤醒模型，在这个 Goal 的会话里跑，没有 bash；交付写进 files/，对外动作休眠等审批，没有价值就只更新水印；结果用自己的 entry kind 写进主会话，不引出新的回答。场景：模型失败或中途 SIGKILL 不丢增量也不重复交付；等审批时急停、拒绝、过期；主会话正忙，或空闲但有排队的输入；巡检的提示和结果都不被记忆捕获成用户的话", "exits": ["A9", "A11"], "needs": ["P3-3"] },
 		{ "id": "P3-5", "phase": 3, "what": "ext-channels 飞书收发：建 packages/ext-channels，用 @larksuite/channel，先看方案 6.3；长连接收私聊消息，用 message_id 做 requestId 提交给主会话；用户最近一条消息来自飞书时，主会话的回答都发回飞书；用户白名单；域名可配，测试连本地假服务。场景：委派调研的结论在后来的另一轮回答里；用户中途改在网页上说话；同一条消息重复推送；3 秒内必须应答，否则飞书会重推；断线重连和停机期间的消息；非白名单用户；非文本消息；回复过长、限频、发送失败；回复发出前崩溃；飞书不通时主会话照常", "exits": ["A11"] },

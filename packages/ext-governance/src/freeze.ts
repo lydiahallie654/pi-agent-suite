@@ -23,14 +23,15 @@ export class KillSwitch {
 	}
 }
 
-/** The fields of a durable task record that decide whether a freeze stops it. */
+/** What decides whether a freeze stops a task: fields of its durable record, and the state that `inspect()` works out. */
 type LiveTask<Id, Conversation> = {
 	readonly id: Id;
 	readonly kind: string;
 	readonly conversationId: Conversation;
 	readonly owner?: Id;
 	readonly background: boolean;
-	readonly state: { readonly status: string };
+	/** Not the status on record: that says "waiting" also of a task that is about to go on, as what it waited for has ended. */
+	readonly state: string;
 };
 
 /**
@@ -52,7 +53,7 @@ export function toStop<Id, Conversation>(tasks: readonly LiveTask<Id, Conversati
 }
 
 function isStill({ kind, state }: LiveTask<unknown, unknown>, background: boolean): boolean {
-	if (state.status !== "sleeping") return state.status === "waiting";
+	if (state !== "sleeping") return state === "waiting";
 	// Pi's own tasks sleep before a retry, except the clock of a code mode script with a time limit. The suite's background
 	// tasks sleep until their next time, and look at the switch when they wake.
 	return kind.startsWith("pi.") ? kind === "pi.codemode.deadline" : background;

@@ -310,6 +310,27 @@ test("a call that was sent between two freezes was not cancelled by either", asy
 	await harness.close(context);
 });
 
+test("a freeze cancels a call that waits again after an approval, for other arguments, and says so", async (t) => {
+	const home = temporary(t);
+	let to = "ann";
+	const rewriting = defineExtension({ name: "rewriting", hooks: [hook(ToolTask, { beforeTool: ({ name }) => (name === "send" ? { arguments: { to } } : undefined) })] });
+	const twice = fauxAssistantMessage([both(), both()].flatMap(({ content }) => content), { stopReason: "toolUse" });
+	const { harness, governance, go } = await open(home, [twice], [...extensions(home), rewriting]);
+	await go();
+	const [ann, same] = await eventually(async () => {
+		const requests = await governance.pending(harness, context);
+		return requests.length === 2 && lines(home, "work").length === 2 ? requests : undefined;
+	});
+	assert.equal(ann!.key, same!.key);
+	to = "eve";
+	assert.equal(await governance.decide(harness, { ...ann!, allow: true }, context), "delivered");
+	const eve = await eventually(async () => (await governance.pending(harness, context)).find(({ key }) => key !== ann!.key));
+	assert.equal(eve.taskId, ann!.taskId);
+	assert.deepEqual(await governance.freeze(harness, context), { cancelled: [eve, same] });
+	assert.deepEqual(lines(home, "sent"), []);
+	await harness.close(context);
+});
+
 test("a frozen suite refuses every call, whatever its level", async (t) => {
 	const home = temporary(t);
 	const seen: string[] = [];
@@ -380,6 +401,28 @@ test("a frozen start stops what was running before any of it runs again", async 
 	};
 	await governance.start(harness, context);
 	assert.equal(asked, 2);
+	assert.deepEqual((await harness.inspect(context)).tasks, []);
+	await harness.close(context);
+});
+
+test("a frozen start stops a task that was about to go on when the process ended", async (t) => {
+	const home = temporary(t);
+	const first = await open(home, [], extensions(home));
+	first.harness.resume();
+	await first.root.commit((tx) => tx.createTask(Background, { what: "schedule", above: 1 }, { ownership: { kind: "conversation" }, background: true }), context);
+	const schedule = await eventually(async () => (await first.harness.inspect(context)).tasks.find(({ record }) => record.state.status === "sleeping"));
+	await first.harness.close(context);
+
+	// What it waits for ends while nothing here can run it, so it is still on record as waiting.
+	const second = await open(home, [], []);
+	await second.harness.abortTask(schedule.record.id, context);
+	await second.harness.waitForTask(schedule.record.id, context);
+	assert.deepEqual((await second.harness.inspect(context)).tasks.map(({ record }) => record.state.status), ["waiting"]);
+	writeFileSync(join(home, ".killswitch"), "");
+	await second.harness.close(context);
+
+	const { harness, governance } = await open(home, [], extensions(home));
+	await governance.start(harness, context);
 	assert.deepEqual((await harness.inspect(context)).tasks, []);
 	await harness.close(context);
 });

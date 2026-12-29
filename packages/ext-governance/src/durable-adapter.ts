@@ -126,11 +126,11 @@ export function createGovernance({ home, notify, restoreSchedules }: GovernanceO
 	const pending: Governance["pending"] = async (harness, context) => (await harness.inspect(context)).tasks.flatMap((task) => requestOf(task) ?? []);
 
 	// Those that a freeze, thawed before it was done, must not call `cancelled`: they may have gone out.
-	const answered = new Set<TaskId>();
+	const answered = new Set<string>();
 	const decide: Governance["decide"] = async (harness, { taskId, key, allow }, context) => {
 		if (killSwitch.on) return "frozen";
 		const result = await harness.signal(taskId, Approval, key, { allow }, context);
-		if (result === "delivered") answered.add(taskId);
+		if (result === "delivered") answered.add(`${taskId}/${key}`);
 		return result;
 	};
 
@@ -142,7 +142,7 @@ export function createGovernance({ home, notify, restoreSchedules }: GovernanceO
 		await restoring.catch(() => {});
 		await stopAll(harness, context, killSwitch);
 		const left = new Set((await pending(harness, context)).map(({ taskId }) => taskId));
-		return { cancelled: before.filter(({ taskId }) => !left.has(taskId) && !answered.has(taskId)) };
+		return { cancelled: before.filter(({ taskId, key }) => !left.has(taskId) && !answered.has(`${taskId}/${key}`)) };
 	};
 
 	// One at a time: `restoreSchedules` looks for what is missing, and then creates it.
@@ -180,7 +180,7 @@ export function createGovernance({ home, notify, restoreSchedules }: GovernanceO
 async function stopAll(harness: Harness, context: Context, killSwitch: KillSwitch): Promise<void> {
 	for (;;) {
 		const { tasks } = await harness.inspect(context);
-		const { conversations, background } = toStop(tasks.map(({ record }) => record), new Set(tasks.flatMap((task) => requestOf(task)?.taskId ?? [])));
+		const { conversations, background } = toStop(tasks.map(({ record, state }) => ({ ...record, state: state.kind })), new Set(tasks.flatMap((task) => requestOf(task)?.taskId ?? [])));
 		const handles = await Promise.all(Array.from(conversations, (id) => harness.conversation(id, context)));
 		if (!killSwitch.on || conversations.size + background.size === 0) return;
 		// All at once: after a restart, the first abort sets everything going again that is not marked by then.

@@ -1,4 +1,4 @@
-// The glue to Pi Durable. The rules are in approval.ts and freeze.ts.
+// The glue to Pi Durable. The rules are in approval.ts, freeze.ts and vault.ts.
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import type { Context } from "@earendil-works/chord/context";
@@ -8,6 +8,7 @@ import type { ConversationId, Extension, Harness, SignalResult, TaskId, TaskInsp
 import { bool, obj } from "@earendil-works/pi-schema";
 import { APPROVAL_TTL_MS, argsDigest, judge } from "./approval.ts";
 import { KillSwitch, toStop } from "./freeze.ts";
+import { Vault } from "./vault.ts";
 
 const FROZEN = { block: "POLICY_DENIED: Suite frozen by kill switch" };
 
@@ -44,7 +45,7 @@ export function externalTool<P extends object, D extends JsonValue = JsonValue, 
 }
 
 export type GovernanceOptions = {
-	/** The suite's directory, `~/.pi-agent-suite`; holds the kill switch. */
+	/** The suite's directory, `~/.pi-agent-suite`; holds the kill switch and the vault. */
 	readonly home: string;
 	/**
 	 * Tell the user that a call waits. False or a throw: it waits all the same, and the next wake tells again. Set a
@@ -62,6 +63,7 @@ export type Governance = {
 	 * without approval, and a freeze does not refuse new calls.
 	 */
 	readonly extension: Extension;
+	readonly vault: Vault;
 	/** Call once after `Harness.open()`, before `resume()`: restores the schedules or, when frozen, does what `freeze()` does. */
 	start(harness: Harness, context: Context): Promise<{ readonly cancelled: ApprovalRequest[] }>;
 	isFrozen(): boolean;
@@ -83,6 +85,7 @@ export type Governance = {
 
 export function createGovernance({ home, notify, restoreSchedules }: GovernanceOptions): Governance {
 	const killSwitch = new KillSwitch(join(home, ".killswitch"));
+	const vault = new Vault(join(home, "vault"));
 
 	const extension = defineExtension({
 		name: "ext-governance",
@@ -118,6 +121,19 @@ export function createGovernance({ home, notify, restoreSchedules }: GovernanceO
 						if (sent) await api.memo(notified, true, context);
 					}
 					return wait(key, question);
+				},
+				// Sees what a call leaves behind, also when it throws or is cut off. Not its output while it runs: `pi.live` shows that
+				// to the user, never to the model.
+				afterTool: (_call, result) => {
+					try {
+						const swept = vault.redact(result);
+						// Into the same array: Pi Durable tells the model that it cut the output only as long as that is what a hook leaves.
+						result.output?.splice(0, Infinity, ...swept.output!);
+						return { ...swept, output: result.output };
+					} catch {
+						// A hook that throws would leave the result as it is.
+						return { isError: true, output: [{ type: "text", text: "Output withheld: the vault cannot be read, so secrets in it cannot be found." }] };
+					}
 				},
 			}),
 		],
@@ -157,6 +173,7 @@ export function createGovernance({ home, notify, restoreSchedules }: GovernanceO
 
 	return {
 		extension,
+		vault,
 		start: async (harness, context) => {
 			if (killSwitch.on) return freeze(harness, context);
 			await restore(harness, context);

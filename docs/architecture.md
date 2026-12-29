@@ -56,15 +56,16 @@
 
 ## 3. 核心工程一：自带记忆模块 `memory-core`
 
-`pi-memory-evolution` 是为 Pi CLI 开发的独立项目，本项目**不修改它、不依赖它的包、不读写它的库**。常驻代理的记忆模块在本仓库 `packages/memory-core` 独立开发，只参考它（0.16.0，commit `aed6c8e`）已经验证过的部分设计。直接复制代码时，在该包内保留它的 MIT 版权声明。给原项目的改进建议以 Issue 提出。
+`pi-memory-evolution` 是为 Pi CLI 开发的独立项目，本项目**不修改它、不依赖它的包、不读写它的库**。常驻代理的记忆模块 `packages/memory-core` **以它 0.16.0（commit `aed6c8e`）的代码为基础移植**：核心和测试一起搬过来，能原样用的不改，不搬的写明理由；搬来后独立维护，用自己的记忆库，在该包内保留它的 MIT 版权声明。给原项目的改进建议以 Issue 提出。
 
 ### 3.1 能力与接口
-* **参考的部分**：
+* **移植的部分**：
   * **存储**：SQLite WAL + FTS5，衰减排序，备份导出；库版本高于自身支持时拒绝打开。
   * **捕获**：从用户本人的消息里提取需求与纠正；工具输出与助手文本不会成为用户偏好。
   * **召回**：主题相关性过滤，实体关联补全，`explain()` 溯源。
   * **Dream**：确定性去重，模型合并退役，宿主计数 Habits，`preview/undo`。
-* **不需要的部分**：Pi CLI 的事件编排、`/memory` 命令与终端界面、旧版数据迁移、跨进程 Dream 租约。
+* **不搬的部分**：Pi CLI 的事件编排、`/memory` 命令与终端界面，常驻代理没有终端；旧记忆不导入，核心文件里带着的导入代码留着不用，不为删它去改库和测试。
+* **与原项目不同的地方**：原项目主要从会话摘要学习，用户的话先经 `learningIntent` 筛一遍。常驻代理只捕获用户本人的消息，并把每条都交给模型判断，不用这层筛选：它是为编码终端调的，实测“我对花生过敏”“会议改到三点”都会被判为不学。
 * **模型调用由宿主注入**，因此模块能在没有 Pi Durable 和 API key 的 Node 进程里测试：
 
 ```typescript
@@ -83,11 +84,13 @@ export interface MemoryHost {
 ### 3.2 与常驻端的衔接
 * **捕获时机**：`ext-memory` 用 `onRunEnd` 读取本次 run 的条目再捕获。进程恰好在 run 结束时崩溃会漏掉这一次，可以接受。
 * **防投毒规则**：只捕获用户本人输入的消息。会话摘要与子会话回流的结果可能转述网页内容，一律不捕获。
-* **Dream 串行**：只有一个进程、一个 `suite.dream` 任务，不需要租约。每批合并在一个 SQLite 事务里提交，中途崩溃不会留下半批结果。
+* **Dream 串行**：只有一个进程、一个 `suite.dream` 任务。移植的代码靠租约让清空记忆停下正在跑的 Dream，所以租约保留；进程启动时清掉上次留下的。每批合并在一个 SQLite 事务里提交，中途崩溃不会留下半批结果；重启后新开一次运行接着处理剩下的，已提交的不重做。
 
 ---
 
 ## 4. 核心工程二：Pi Durable 上的 5 个正交 Extensions
+
+动手前先看 6.3：哪些部分有现成的可用，以及用它们时试出来的坑。
 
 为防止 `@earendil-works/pi-durable` 上游 API 演进导致锁死，**所有核心业务逻辑（策略引擎、Goal 规则、巡检预检器、蒸馏统计器）均写为纯 TypeScript 模块**，仅在每个扩展最外层保留 100~150 行的薄胶水文件（`durable-adapter.ts`）对接 Pi Durable 原语。
 
@@ -195,6 +198,8 @@ hook(ToolTask, {
 
 ## 5. 核心工程三：极简 5 视图 PWA Web 壳
 
+动手前先看 6.3。
+
 不绑死仍处 Alpha 阶段且偏重“协作小应用生成”的 Pi Roam，而是由 `pi-agent-suite` 的常驻进程**单进程顺带托管一个极简 PWA Web 控制台**（约 1,000~1,500 行前端代码，桌面分栏 / 手机底部 Tab，配合 Cloudflared Tunnel / WireGuard 外网直连）。由于全部核心能力都在 Durable Extensions 内，未来若需要接入 Pi Roam 也可零成本复用。
 
 ### 5.1 严格限定的 5 个视图
@@ -227,7 +232,7 @@ GET/POST /api/suite/*         -> 极简管理接口：goals、files、memory/dre
   * `packages/ext-memory`、`packages/ext-governance`、`packages/ext-autonomy`、`packages/ext-channels`、`packages/ext-foundry`（核心逻辑与 `durable-adapter.ts` 严格分离）
   * `apps/agent-daemon`（Pi Durable Harness 启动入口 + 托管静态 Web 壳）
   * `apps/web-console`（极简 5 视图 PWA 前端）
-* **`btnalit/pi-memory-evolution`**：独立项目，只作参考，不在本项目的改动范围内。
+* **`btnalit/pi-memory-evolution`**：独立项目，原仓库只读，不在本项目的改动范围内；`memory-core` 移植它的代码（见第 3 节）。
 
 ### 6.2 反膨胀五条红线
 1. **单扩展体量红线**：每个 Durable Extension 核心代码控制在 1,000~2,500 行 TS 内，禁用向量库与外部消息中间件。
@@ -235,6 +240,29 @@ GET/POST /api/suite/*         -> 极简管理接口：goals、files、memory/dre
 3. **零强制耦合**：5 个 Extensions 可按需裁剪，缺省任意可选扩展不影响 Harness 启动。
 4. **默认静默原则**：两阶段巡检无增量零 Token 退出；推送必过安静时段与冷却期。
 5. **人类最终主权**：L2/L3 审批、Skill 上线、Dream Undo、全局 `FREEZE` 全部保留一键人工控制权。
+
+### 6.3 先用现成的
+有合用的就直接用或搬来改，只写它没有的部分。下面是 2026-12-29 查到的，试过不合用可以换，在 PR 里写明原因。
+
+| 用在哪 | 先用什么 |
+| :--- | :--- |
+| 记忆的管理接口 | 原项目 `src/admin.ts` 的 `openMemoryAdmin`：列表、溯源、历史、撤销与清空都有，随 5.1 的视图 4 搬 |
+| 发邮件 | `nodemailer`；测试的假 SMTP 先试 `smtp-server` |
+| Goal、子会话、休眠、用量 | pi-durable 自带的会话文档、`ownerless` 子会话、`rt.sleepUntil`、`pi.usage` 与 `harness.usage()`；子会话写法照 `apps/agent-daemon/src/research.ts` |
+| 探针抓网页 | `apps/agent-daemon/src/web.ts` 里抓取、限长与解码的部分，抽出来由宿主传入 |
+| 时间窗、安静时段 | `croner` |
+| 飞书收发、审批卡片 | `@larksuite/channel`（飞书官方，MIT） |
+| 控制面接口、交付物文件 | `@earendil-works/chord/http`（已是本项目依赖，另需 `ws`） |
+| 网页对话界面 | pi-durable 的 `ConversationTranscript`（断线续看），`marked` 加 `dompurify` 渲染 Markdown。Pi Roam 的对话界面依赖它自己的 API 和 React 组件，不单独拆，只看它怎么做 |
+| Skill 与热注册（Phase 4） | `@earendil-works/pi-coding-agent` 的 Skill 加载（`SKILL.md` 格式），pi-durable 的 registry；还没试，拆任务时先跑 |
+
+对着本地假服务或小脚本试出来的坑：
+* **工具输出的脱敏**：不用原项目 `privacy.ts` 的 `redact()`（记忆模块内部照旧用），它按特征整行抹掉，代码里的 `token: string` 也会中；模型读到的和磁盘上的不一样，接着 `edit` 就对不上，或把占位符写回文件。只替换 Vault 里的明文，没登记过的凭据先不管，漏过一次再补。
+* **探针**：不能直接拿 `web_fetch` 的输出比较，它一次只给前 3 万个字符，后面的变化看不到；要比整页内容。
+* **croner**：夏令时跳过的 2:30 当天顺延到 3:00，不漏。
+* **飞书消息**：SDK 默认几毫秒内就应答，之后才交给 `message` 处理函数，中间崩溃会丢消息。在 `onRawEvent` 里先提交再返回，应答就在提交之后。它吞掉这里抛出的错误，照样应答成功，所以提交失败时不要返回，让飞书收不到应答而重推。这条路不经过 SDK 的白名单、去重和过期丢弃，白名单自己查，去重靠 `requestId`，也不要在 `message` 里再提交一次；走默认的路时，超过 30 分钟的旧消息会被静默丢弃。
+* **飞书卡片**：点击不查白名单，要自己核对 `open_id`。`safety.chatQueue.cardActions` 设成 `separate`，否则点击会等上一条消息处理完，超过飞书的 3 秒。同一个人再点同一个按钮，默认 12 小时内被静默丢弃，急停时点过、解冻后就点不动了；把 `safety.dedup.ttl` 设成 1，重复点击由信号自己去重。
+* **chord/http**：允许的外网域名一律按 HTTPS 处理，所以反向代理要带 TLS，并保留原来的 `Host`。`fileResponse` 只有传了 `root` 才拒绝指向目录外的软链接，`root` 要指到这个 Goal 的 `files/`。默认 CSP 只放行脚本和连接，样式、图片和 PWA 的 manifest 要用 `csp` 放行。
 
 ---
 

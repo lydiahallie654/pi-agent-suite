@@ -1,4 +1,4 @@
-// Exits A3 and A5 with real processes: what waits for approval, or was just sent, when the process is killed.
+// Exits A3, A5 and A6 with real processes, killed while a call waits for approval, was just sent, or is being stopped.
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { once } from "node:events";
@@ -12,8 +12,9 @@ import { lines } from "./test-harness.ts";
 function setup(t: TestContext) {
 	const home = mkdtempSync(join(tmpdir(), "governance-crash-"));
 	t.after(() => rmSync(home, { recursive: true, force: true }));
-	const start = (...args: string[]) => {
-		const child = fork(new URL("crash.child.ts", import.meta.url), [home, ...args]);
+	const start = (...args: string[]) => run("crash.child.ts", ...args);
+	const run = (file: string, ...args: string[]) => {
+		const child = fork(new URL(file, import.meta.url), [home, ...args]);
 		t.after(() => child.kill("SIGKILL"));
 		const messages: any[] = [];
 		child.on("message", (message) => messages.push(message));
@@ -31,7 +32,7 @@ function setup(t: TestContext) {
 			waiting: () => next<ApprovalRequest>((message) => message.waiting),
 			sent: () => next((message) => (message === "sent" ? true : undefined)),
 			seen: () => next<string>((message) => message.seen),
-			ended: () => next<{ status: string }>((message) => (message.status ? message : undefined)),
+			ended: () => next<any>((message) => (message.status ? message : undefined)),
 			approve: () => child.send("approve"),
 			kill: async () => {
 				child.kill("SIGKILL");
@@ -39,7 +40,7 @@ function setup(t: TestContext) {
 			},
 		};
 	};
-	return { home, start };
+	return { home, start, run };
 }
 
 for (const [who, model] of [["the model", "asks"], ["a code mode script", "scripts"]] as const) {
@@ -82,4 +83,18 @@ test("a call that was sent when the process died is not repeated: the model lear
 	assert.equal((await second.ended()).status, "done");
 	assert.deepEqual(lines(home, "sent"), ["bob", "bob"]);
 	assert.deepEqual(lines(home, "notified"), [asked.key, asked.key]);
+});
+
+test("a freeze that the process did not live to finish is finished after the restart, and keeps the call that waits", { timeout: 60_000 }, async (t) => {
+	const { home, run } = setup(t);
+	const first = run("freeze.child.ts", "freeze");
+	const asked = await first.waiting();
+	await first.kill();
+
+	const { waiting, ...rest } = await run("freeze.child.ts", "restart").ended();
+	assert.deepEqual(waiting, asked);
+	assert.deepEqual(rest, { live: 0, delivered: "delivered", status: "done" });
+	assert.deepEqual(lines(home, "work"), ["started"]);
+	assert.deepEqual(lines(home, "sent"), ["bob"]);
+	assert.deepEqual(lines(home, "notified"), [asked.key]);
 });

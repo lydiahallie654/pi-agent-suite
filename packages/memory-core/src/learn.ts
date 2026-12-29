@@ -104,8 +104,8 @@ function apply(store: MemoryStore, item: Record<string, unknown>, said: Readonly
 	const memory = asMemory(item);
 	if (!memory) return "dropped";
 	const replaces = [item.replaces].flat().filter((old): old is number => records.has(old as number));
-	// Nothing but its terms brings a memory back, so one that came without any goes by what it says.
-	const terms = memory.terms.length ? memory.terms : subjects(memory.content).filter(telling);
+	// Nothing but its terms brings a memory back, so one that came without any that tell its topic goes by what it says too.
+	const terms = memory.terms.some(telling) ? memory.terms : [...memory.terms, ...subjects(memory.content).filter(telling)];
 	// A correction comes back for all that brings back what it corrects, a Dream having changed that meanwhile or not.
 	const id = store.add({ ...memory, terms: [...new Set([...terms, ...replaces.flatMap((old) => store.memory(old)!.terms)])], evidence: [evidence] });
 	// Two items may each correct a part of one record: the first retires it.
@@ -121,8 +121,8 @@ function quotes(text: string | undefined, quote: string): boolean {
 
 const KINDS: readonly unknown[] = ["preference", "fact", "state"] satisfies MemoryKind[];
 
-/** The kind and content a reply gives a memory, or undefined when they are not usable, and those of its terms that are about anything. */
+/** The kind, content and terms a reply gives a memory, or undefined when they are not usable. */
 export function asMemory({ kind, content, terms }: Record<string, unknown>): Omit<NewMemory, "evidence"> | undefined {
 	if (!KINDS.includes(kind) || typeof content !== "string" || !content.trim()) return undefined;
-	return { kind: kind as MemoryKind, content: content.trim(), terms: Array.isArray(terms) ? terms.filter((term) => typeof term === "string" && telling(term)) : [] };
+	return { kind: kind as MemoryKind, content: content.trim(), terms: Array.isArray(terms) ? terms.filter((term) => typeof term === "string") : [] };
 }

@@ -79,7 +79,7 @@ test("a correction replaces what it corrects, though it shares no word with it",
 /** The requests, one a line, that bring back a memory with this content. */
 const found = (store: MemoryStore, content: string, requests: string) => requests.split("\n").filter((request) => recall(store, request).some((memory) => memory.content === content)).join("\n");
 /** None that a request can name. */
-const UNUSABLE = [undefined, null, "deploy", {}, [], [""], [5433], ["的", "问题", "how to", "我用"], ["有问题", "相关信息"], ["不要", "我的"]];
+const UNUSABLE = [undefined, null, "deploy", {}, [], [""], [5433], ["的", "问题", "how to", "我用"], ["有问题", "相关信息"]];
 
 test("what is learned is recalled by what it says when the reply gives it no terms to go by", async (t) => {
 	for (const terms of UNUSABLE)
@@ -93,6 +93,26 @@ test("what is learned is recalled by what it says when the reply gives it no ter
 			await learn(store, host(() => [{ message, quote: content, kind: "preference", content, terms }]), never);
 			assert.deepEqual([found(store, content, asked), found(store, content, others)], [asked, ""], JSON.stringify(terms));
 		}
+});
+
+test("no term the reply gives is lost, even one made of everyday words alone", async (t) => {
+	for (const [content, terms, asked] of [
+		["周会开始时间是 10 点", ["周会", "开始时间"], "开始时间是几点\n周会改了吗"],
+		["周会开始时间是 10 点", ["开始时间"], "开始时间是几点\n周会改了吗"],
+		["机票一律在去哪儿订", ["机票", "去哪儿"], "去哪儿的订单怎么退"],
+		["奶茶只喝一点点的", ["奶茶", "一点点"], "附近有一点点吗"],
+		["不要把周报发给 Hermes 小组", ["不要"], "周报写好了\nask Hermes"],
+	] as const) {
+		const store = empty(t);
+		const learnt = async (content: string, terms: unknown) => {
+			const [message] = say(store, "s1", content);
+			await learn(store, host(({ records }) => [{ message, quote: content, kind: "fact", content, terms, replaces: records.map(({ id }) => id) }]), never);
+			assert.equal(found(store, content, asked), asked, `${content}: ${terms}`);
+		};
+		await learnt(content, terms);
+		// Nor when it is corrected.
+		await learnt(`${content}，不对`, ["更正"]);
+	}
 });
 
 test("a correction is recalled by its own terms, or what it says, and by all that brought back what it corrects", async (t) => {

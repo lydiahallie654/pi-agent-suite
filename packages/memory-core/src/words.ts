@@ -34,8 +34,9 @@ export const subjects = (text: string): string[] => [...new Set([...tokens(text)
 export const everyday = (word: string): boolean => CJK.test(word) && [...word].every((character) => COMMON.has(character));
 
 /**
- * Whether a term is about anything. 有问题 is not, as each of its words may be in any text, nor is 不要, made of everyday
- * characters. So are names such as 可可, but those mostly have one of them twice.
+ * Whether a term tells what a text is about. 有问题 hardly does, as each of its words may be in any text, nor does 不要,
+ * made of everyday characters. So are names such as 可可, but those mostly have one of them twice. Not to drop a term by:
+ * 开始时间 and 去哪儿 may be what it is about.
  */
 export const telling = (term: string): boolean => tokens(term).some((word) => !COMMON.has(word)) && (!everyday(term) || /^(.)\1$/u.test(term));
 

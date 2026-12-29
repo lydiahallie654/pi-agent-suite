@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { checkPlan, checkTitle, describeMeasures, describeOpen, gate, measures, nextTasks, outcome } from "./loop.mjs";
+import { checkPlan, checkTitle, describeMeasures, describeOpen, describeSlots, gate, measures, nextTasks, onlyCaughtUp, outcome } from "./loop.mjs";
 
 const plan = (change = {}) => ({
 	externalReviewer: "outside",
@@ -131,6 +135,7 @@ test("gate passes only a reviewed, green, current head", () => {
 		reviews: [],
 		externalReviewer: "outside",
 		now: later,
+		caughtUp: () => false,
 	};
 	assert.deepEqual(gate(ok), []);
 	assert.match(gate({ ...ok, checks: [] })[0], /no CI/);
@@ -170,4 +175,77 @@ test("gate passes only a reviewed, green, current head", () => {
 	const failed = { ...ok, comments: [say(`REVIEW fail ${sha}`)] };
 	assert.equal(outcome(gate(failed)), "review", "a fix to the title or description leaves the head as it was");
 	assert.equal(outcome(gate({ ...failed, reviews: [opinion(7, "COMMENTED")] })), "fail");
+
+	// A pass outlives merges of main, and nothing else does: neither a fail, nor CI, nor what is not answered.
+	const old = "b".repeat(40);
+	const merged = { ...ok, comments: [say(`REVIEW pass ${old}`)], caughtUp: (reviewed) => reviewed === old };
+	assert.deepEqual(gate(merged), []);
+	assert.match(gate({ ...merged, caughtUp: () => false })[0], /no review verdict/);
+	assert.match(gate({ ...merged, comments: [say(`REVIEW fail ${old}`)] })[0], /no review verdict/);
+	assert.match(gate({ ...merged, comments: [...merged.comments, say(`REVIEW fail ${old}`)] })[0], /no review verdict/);
+	assert.match(gate({ ...merged, comments: [...merged.comments, say(`REVIEW fail ${"c".repeat(40)}`)] })[0], /no review verdict/);
+	assert.match(gate({ ...merged, comments: [...merged.comments, say(`REVIEW fail ${sha}`)] })[0], /review failed/);
+	assert.equal(outcome(gate({ ...merged, checks: [run(1, "failure")] })), "fail");
+	assert.equal(outcome(gate({ ...merged, behind: 1 })), "fail");
+	assert.equal(outcome(gate({ ...merged, reviews: [opinion(7, "COMMENTED")] })), "fail");
+	assert.match(gate({ ...merged, now: later - 1 })[0], /waiting for outside until 2026-01-01T02:00/);
+});
+
+test("a review still counts after merges of main that nobody had a hand in, but for docs/plan.json", (t) => {
+	const cwd = mkdtempSync(join(tmpdir(), "loop-"));
+	t.after(() => rmSync(cwd, { recursive: true, force: true }));
+	const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+	const commit = (files) => {
+		for (const [path, text] of Object.entries(files)) writeFileSync(join(cwd, path), text);
+		git("add", "-A");
+		git("commit", "-qm", "x");
+		return git("rev-parse", "HEAD");
+	};
+	const lines = (...text) => `${text.join("\n")}\n`;
+	git("init", "-qb", "main");
+	mkdirSync(join(cwd, "docs"));
+	commit({ "code.ts": lines("one", "two", "three", "four", "five"), "docs/plan.json": lines("a", "b", "c", "d") });
+	git("switch", "-qc", "pr");
+	const earlier = commit({ "code.ts": lines("1", "two", "three", "four", "five"), "docs/plan.json": lines("a", "b done", "c", "d") });
+	const reviewed = commit({ "code.ts": lines("ONE", "two", "three", "four", "five") });
+	git("switch", "-q", "main");
+	commit({ "code.ts": lines("one", "two", "three", "four", "FIVE"), "other.ts": "new\n" });
+	git("switch", "-qc", "elsewhere");
+	commit({ "stray.ts": "not on main\n" });
+
+	/** Merge `from` into the reviewed head, with `files` written by hand into the merge, and maybe a commit on top. */
+	const merge = (from, files = {}, then) => {
+		git("switch", "-q", "--detach", reviewed);
+		try {
+			git("merge", "-q", "--no-commit", "--no-ff", ...from);
+		} catch {
+			// A conflict, which `files` settle.
+		}
+		const head = commit(files);
+		return then ? commit(then) : head;
+	};
+	const counts = (head) => onlyCaughtUp(reviewed, head, "main", cwd);
+	assert.equal(counts(merge(["main"])), true, "a clean merge");
+	assert.equal(counts(merge(["main"], { "code.ts": lines("ONE", "two", "by hand", "four", "FIVE") })), false, "an edit slipped into the merge");
+	assert.equal(counts(merge(["main", "-s", "ours"])), false, "a merge that drops what main has");
+	assert.equal(counts(merge(["main"], {}, { "code.ts": lines("ONE", "two", "three", "4", "FIVE") })), false, "a commit after the merge");
+	assert.equal(counts(merge(["elsewhere"])), false, "a merge of something that is not on main");
+	assert.equal(counts(earlier), false, "a branch that was set back");
+
+	git("switch", "-q", "main");
+	commit({ "docs/plan.json": lines("a", "b", "c done", "d") });
+	assert.equal(counts(merge(["main"], { "docs/plan.json": lines("a", "b done", "c done", "d") })), true, "both sides of a conflict in the plan are kept");
+	assert.equal(counts(merge(["main"], { "docs/plan.json": lines("a", "b done", "c", "d") })), false, "what main had in the plan is lost");
+	assert.equal(counts(merge(["main"], { "docs/plan.json": lines("a", "b", "c done", "d") })), false, "what was reviewed in the plan is lost");
+	assert.equal(counts(merge(["main"], { "docs/plan.json": lines("a", "b done", "c done", "d", "e") })), false, "something else is added to the plan");
+
+	git("switch", "-q", "main");
+	commit({ "code.ts": lines("uno", "two", "three", "four", "FIVE") });
+	assert.equal(counts(merge(["main"], { "code.ts": lines("ONE", "two", "three", "four", "FIVE"), "docs/plan.json": lines("a", "b done", "c done", "d") })), false, "a conflict in code");
+});
+
+test("next says when no other PR may be opened", () => {
+	assert.doesNotMatch(describeSlots(1), /<</);
+	assert.match(describeSlots(2), /2 of 2 .*<< open no other/);
+	assert.match(describeSlots(3), /<< open no other/);
 });

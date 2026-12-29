@@ -4,7 +4,7 @@
 //   next           the three measures, what is in flight, and what can be started now
 //   title <title>  a PR title claims a task
 //   gate <pr>      may this PR be merged; last line is RESULT ok, RESULT fail, or RESULT review when only our own
-//                  review of this head is missing or failed
+//                  review of this head is missing or failed; a pass still counts after a mere merge of main
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -82,6 +82,13 @@ export function nextTasks(plan, openTitles) {
 	};
 }
 
+/** Set by Victor, drafts included: PRs side by side collide in the plan, and each merge sends the others round again. */
+const OPEN_PRS = 2;
+
+export function describeSlots(open) {
+	return `open PRs: ${open} of ${OPEN_PRS} at most${open < OPEN_PRS ? "" : "  << open no other before one merges"}`;
+}
+
 const HOUR = 60 * 60 * 1000;
 /** Set by Victor. Completion needs no number: check holds a phase open until its exits are met. */
 const TARGETS = { hours: 24, quality: 0.9 };
@@ -147,13 +154,34 @@ function ours(comments, externalReviewer) {
 	);
 }
 
-/** Our own review: the newest verdict line for exactly this head, and when it was given. */
-export function verdict(comments, sha) {
-	let newest;
-	for (const comment of comments)
-		for (const match of comment.body.matchAll(/^`?REVIEW (pass|fail) ([0-9a-f]{40})`?\s*$/gm))
-			if (match[2] === sha) newest = { result: match[1], at: Date.parse(comment.created_at) };
-	return newest;
+/** Our own review: every verdict line, oldest first, for which head, and when it was given. */
+function verdicts(comments) {
+	return comments.flatMap((comment) =>
+		[...comment.body.matchAll(/^`?REVIEW (pass|fail) ([0-9a-f]{40})`?\s*$/gm)].map(([, result, sha]) => ({ result, sha, at: Date.parse(comment.created_at) })),
+	);
+}
+
+const PLAN = "docs/plan.json";
+
+/**
+ * Has nothing but `main` come into the PR since `reviewed`? What both sides changed together is for CI to judge. By
+ * hand such a merge may settle a conflict in the plan alone, and only so that the PR changes there what it did before.
+ */
+export function onlyCaughtUp(reviewed, head, main, cwd) {
+	const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+	const lines = (text) => text.split("\n").filter(Boolean);
+	try {
+		git("merge-base", "--is-ancestor", reviewed, head);
+	} catch {
+		return false;
+	}
+	const byHand = lines(git("rev-list", "--parents", `${reviewed}..${head}`, "--not", main)).flatMap((line) => {
+		const [commit, ...parents] = line.split(" ");
+		// Git compares only a merge of two with what it would have made of it.
+		return parents.length === 2 ? lines(git("show", "--remerge-diff", "--format=", "--name-only", commit)) : ["a commit of its own"];
+	});
+	const planned = (at) => lines(git("diff", "-U0", `${main}...${at}`, "--", PLAN)).filter((line) => /^[-+]/.test(line)).join("\n");
+	return byHand.every((path) => path === PLAN) && planned(reviewed) === planned(head);
 }
 
 const EXTERNAL_WAIT = 2 * 60 * 60 * 1000;
@@ -170,7 +198,7 @@ export function externalReasons({ reviews, comments, reviewedAt, now, externalRe
 	return opinions.filter((review) => !answered.has(String(review.id))).map((review) => `${externalReviewer}: review ${review.id} is not answered`);
 }
 
-export function gate({ pr, checks, behind, comments: all, reviews, externalReviewer, now }) {
+export function gate({ pr, checks, behind, comments: all, reviews, externalReviewer, now, caughtUp }) {
 	const comments = ours(all, externalReviewer);
 	const reasons = [];
 	if (pr.state !== "open") reasons.push(`PR is ${pr.state}`);
@@ -181,7 +209,9 @@ export function gate({ pr, checks, behind, comments: all, reviews, externalRevie
 	const latest = new Map([...checks].sort((a, b) => a.id - b.id).map((check) => [check.name, check]));
 	for (const check of latest.values())
 		if (!["success", "skipped", "neutral"].includes(check.conclusion)) reasons.push(`CI ${check.name}: ${check.conclusion ?? check.status}`);
-	const review = verdict(comments, pr.head.sha);
+	const given = verdicts(comments);
+	const newest = given.at(-1);
+	const review = given.findLast(({ sha }) => sha === pr.head.sha) ?? (newest?.result === "pass" && caughtUp(newest.sha) ? newest : undefined);
 	if (review?.result !== "pass") reasons.push(review ? "review failed" : `no review verdict for ${pr.head.sha}`);
 	reasons.push(...externalReasons({ reviews, comments, reviewedAt: review?.result === "pass" ? review.at : undefined, now, externalReviewer }));
 	return reasons;
@@ -226,6 +256,7 @@ function main([command, ...args]) {
 		const { ready, human, blocked } = nextTasks(plan, prs.map((pr) => pr.title));
 		const line = (task) => `  ${task.id} ${task.what}`;
 		console.log([`phase ${plan.phase}`, ...describeMeasures(measures(plan, all, Date.now()))].join("\n"));
+		console.log(describeSlots(all.filter((pr) => pr.state === "open").length));
 		console.log(["in flight:", ...prs.map((pr) => describeOpen(pr, Date.now()))].join("\n"));
 		console.log(["external opinions to answer first:", ...opinions.map((issue) => `  ${issue.title} ${issue.html_url}`)].join("\n"));
 		console.log(["ready:", ...ready.map(line)].join("\n"));
@@ -242,6 +273,12 @@ function main([command, ...args]) {
 			reviews: pages(`repos/${repo}/pulls/${args[0]}/reviews`),
 			externalReviewer: plan.externalReviewer,
 			now: Date.now(),
+			caughtUp: (reviewed) => {
+				execFileSync("git", ["fetch", "-q", "origin", pr.base.ref, pr.head.sha], { cwd: root });
+				const still = onlyCaughtUp(reviewed, pr.head.sha, `origin/${pr.base.ref}`, root);
+				if (still) console.log(`REVIEW pass ${reviewed} still counts: only ${pr.base.ref} was merged in since`);
+				return still;
+			},
 		});
 		for (const reason of reasons) console.log(reason);
 		console.log(`RESULT ${outcome(reasons)}`);

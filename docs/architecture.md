@@ -207,22 +207,22 @@ hook(ToolTask, {
 | 内容 | 放在哪 |
 | :--- | :--- |
 | 有哪些项目 | session 文档 `suite.projects`：slug 列表，加一条全套件共用的待放行队列，先来先走，不让哪个项目一直排在后面 |
-| 一个项目 | session 文档族 `suite.project`，按 slug：名字、仓库路径、是否注入习惯、统筹会话、Thread 表（会话、标题、worktree、分支、是否已完成、是否已清理、还欠不欠统筹一份结果、回报到哪一条） |
+| 一个项目 | session 文档族 `suite.project`，按 slug：名字、仓库路径、是否注入习惯、统筹会话、Thread 表（会话、标题、worktree、分支、标完成时的最后一条 entry、是否已清理、还欠不欠统筹一份结果、回报到哪一条） |
 | 会话属于哪个项目 | 会话文档 `suite.project_ref`，和会话一起创建 |
 | 项目记忆 | session 文档族 `suite.project_memory`，按 slug |
 | 项目说明 | `workspace/projects/<slug>/NOTES.md`，人写，系统代码不写它 |
 | 交付物、代码 | `workspace/projects/<slug>/files/`、`worktrees/<threadId>/` |
 
-**Thread 的状态不存，现算**：数据来自 `harness.inspect()`、`LiveDoc.runFailure`、会话的最后一条回答和项目文档，重启后不用对账。从上往下取第一个符合的：
+**状态不存，现算**，Thread 和统筹用同一套：数据来自 `harness.inspect()`、会话记录、`LiveDoc.runFailure` 和项目文档，重启后不用对账。**正式回答**指结束一轮的那条回答：没有再调别的工具（到输出上限被截断的也算，回报时注明），或者调了 `ask_user`、`no_reply_needed`。从上往下取第一个符合的：
 
 | 显示 | 怎么得出 |
 | :--- | :--- |
 | 运行中 | 会话里还有除“等审批”以外的活（判断与 `freeze.ts` 的 `toStop()` 相同 ✔） |
 | 等你审批 | 只剩等审批的调用 |
 | 排队中 | 队列里有它的消息 |
-| 已完成 | 项目文档里标了完成 |
-| 已中断 / 出错 | 最近一次 run 没有答完：`runFailure.reason` 是 `aborted` 为已中断，其余为出错并显示原因 |
-| 等你回复 | 最后一条回答调了 `ask_user` |
+| 已完成 | 标了完成，之后没有新消息；或者已清理。再说一句话就自动重新打开 |
+| 已中断 / 出错 | 最后一条输入之后没有正式回答：`runFailure.reason` 是 `aborted` 为已中断，其余为出错并显示原因。不能只看 `runFailure`：一轮出错后接着处理排队的消息，答完了它也还在 ✔ |
+| 等你回复 | 最后一条正式回答调了 `ask_user` |
 | 已答复 | 其余 |
 
 #### B. 统筹与 Thread
@@ -231,19 +231,20 @@ hook(ToolTask, {
 | 工具 | 谁有 | 作用 |
 | :--- | :--- | :--- |
 | `start_thread({ title, task })` | 统筹 | 新建 Thread 并排队 |
-| `message_thread({ threadId, text })` | 统筹 | 追加说明。Thread 正在跑就插进当前这轮（`whenBusy: "steer"`），空闲就排队；已完成的重新打开；清理过 worktree 的不再接受消息，让统筹另开一个 |
+| `message_thread({ threadId, text })` | 统筹 | 追加说明。Thread 正在跑就插进当前这轮（`whenBusy: "steer"`），空闲就排队；已清理的直接报错，让统筹另开一个 |
 | `list_threads()` | 统筹 | 每个 Thread 的标题、状态、分支和最近一次回答的开头 |
 | `close_thread({ threadId })` | 统筹 | 看过结果、确认做到了，标为已完成 |
 | `no_reply_needed()` | 统筹 | 不打扰用户，结束这轮 |
-| `ask_user({ question, options, recommended? })` | 两者 | 2 到 4 个选项的卡片，结束这轮。点选项等于用户发了那句话 |
+| `ask_user({ question, options, recommended? })` | 两者 | 2 到 4 个选项的卡片，结束这轮。点选项等于用户发了那句话，`requestId` 用这次调用的 id，重复点只算一次 |
 | `project_memory_read({ path })` | 两者 | 读一篇项目记忆 |
 | `project_memory_write({ path, description, content, ifVersion })` | 两者 | 新建、更新；`content` 为空就是删除 |
 
 * **统筹**没有 bash、文件、网页和对外工具，只能分派和说话。提示里写明：只在需要用户、做完了、失败了的时候说话，其余用 `no_reply_needed`；同一个仓库里会改到同一批文件的活不要同时派，先后做。
-* **完成由统筹或用户标**，不由 Thread 自己宣布；用户随时能标完成或重新打开。
+* **完成由统筹或用户标**，不由 Thread 自己宣布。
 * **结束这轮**用 `afterTools`：这一轮调过 `no_reply_needed` 或 `ask_user`，同一轮的工具都做完就结束，不再请求模型 ✔。不用工具结果里的 `terminate`，它要求同一轮的每个工具都这样返回，和 `close_thread` 一起调就不会停。
 * **`ask_user` 只用来选方案**，永远不能代替审批：审批只认已登录的接口发出的 `ApprovalSignal`。
-* **建 Thread**：`start_thread` 声明 `replay: "safe"`，否则崩溃后 pi-durable 不会重跑它；threadId 取自 `api.taskId`，重跑时不变 ✔。有仓库时先建 worktree（见 E），再在一个 commit 里建 `ownerless` 会话、`configure`、写 `suite.project_ref`、写进 Thread 表、放进队列。中途 SIGKILL 不会留下半个 Thread，也不会建出两个 ✔；同一轮里调两次得到两个 Thread ✔。
+* **建 Thread**：`start_thread` 声明 `replay: "safe"`，否则崩溃后 pi-durable 不会重跑它；threadId 取自 `api.taskId`，重跑时不变 ✔；已经在 Thread 表里就直接返回。有仓库时先建 worktree（见 E），再在一个 commit 里建 `ownerless` 会话、`configure`、写 `suite.project_ref`、写进 Thread 表、放进队列。中途 SIGKILL 不会留下半个 Thread，也不会建出两个 ✔；同一轮里调两次得到两个 Thread ✔。
+* **发消息**：`message_thread` 也声明 `replay: "safe"`，否则崩溃后统筹不知道送没送到。每条消息带上 `api.taskId`，送进 Thread 时当 `requestId`；重跑多出来的那次，送之前查到已经送过就跳过，恰好一次 ✔。
 * **第一条消息由程序拼**：触发这一轮的用户原话（有的话）加上统筹写的 `task`，分别标明是谁说的。原话由程序取，不让模型填消息编号，因为它看不到编号。
 * **会话配置**：新会话默认带上全部已装的扩展，包括记忆捕获 ✔，所以两种会话都写明确切的列表和模型；不选捕获与召回，个人记忆就不进不出。
 
@@ -258,20 +259,23 @@ Thread 不带委派调研：它自己有网页工具，本来就在后台跑；�
 **一个函数 `look()` 管回报和放行**，每次都从当前状态算出该做什么，不为每条消息配一个任务。状态没变就什么也不做，所以多看几次无妨，崩溃后重看一次就接上。冻结时直接返回，提交前在同一个 commit 里再查一次。
 
 * **什么时候看**：启动时、解冻后各一次；订阅一次 `harness.watchTaskGraph()`，任务一变就看 ✔；另外每分钟一次，用来接上第二天的预算。同一时刻只跑一个。
-* **先回报**：统筹空闲时，找出欠着结果、已经停下来的 Thread，把上次回报之后的每个回答或失败合成一条 `suite.thread` 消息送给统筹；送出和记下“回报到哪一条”在同一个 commit 里。
-  * 统筹把消息送进 Thread 的那个 commit 里（放行或插话），这个 Thread 就开始欠一份结果，从那一刻往后算；它给出正式回答并回报后才算还清。
+* **先回报**：统筹没有在跑时（提交的 commit 里再查一次），找出欠着结果、已经停下来的 Thread，把上次回报之后的每条正式回答和最后的失败合成一条 `suite.thread` 消息送给统筹；送出和记下“回报到哪一条”在同一个 commit 里。统筹在跑就等它停下来再看。
+  * 统筹的消息送进 Thread 的那个 commit 里（放行或插话），这个 Thread 开始欠一份结果，从那一刻往后算；**已经欠着的不动**，否则前一份还没回报的回答会漏掉 ✔。最后一条正式回答不是 `ask_user`，回报后才算还清。
   * 用 `ask_user` 停下、或出错停下，都回报，但还欠着：用户在 Thread 里回答或点“继续”，做完照样回到统筹。`ask_user` 的回答里只有工具调用、没有文字 ✔，要从参数里取出问题。
-  * 被停下的（`aborted`）不回报，仍然欠着；统筹用 `list_threads` 能看到。
+  * 被停下的不回报，仍然欠着；统筹用 `list_threads` 能看到。
   * 不欠结果时，用户直接在 Thread 里说的话不回报。
   * 回答用 entry id 比，失败没有回答，用 `runFailure.taskId` 比，所以同一个结果只回报一次。
-  * 统筹正忙就先不送，等它停下来再看。送进它的队列的话，这时急停会让回报留在队列里，解冻后没有人再叫醒它 ✔。
 * **再放行**：预算够、在跑的 Thread 不到 2 个时取出队首；出队和把消息送进 Thread 在同一个 commit 里，中间没有能丢的空档。
 * **上限 2** 是全套件的，写在 `suite.yaml`，因为限流和预算都是账户级的；等审批的不占名额。它只管放行：用户直接说的话、统筹的插话立即处理，批准之后 pi-durable 原地续跑 ✔，所以可能短暂多出一个，接受。
 * **用户的消息走 5.2 的普通接口**，不经过 `look()`，`requestId` 去重照常有效。
 * **排在后面的消息**：发给统筹和 Thread 的消息都带 `onAbort: "keep"`，否则中止会把它们撤回 ✔；宿主把 `settings.afterFailedRun` 设成 `"continue"`，否则一轮出错后，排在后面的消息要等下一条消息才有人处理 ✔。这个设置对主会话同样生效。
-* **急停**照用 `ext-governance`：冻结时不放行、不回报，队列和欠着的结果都留在文档里，解冻后接着来。被中止的 Thread 点“继续”就是 `submit({ type: "continue" })`，从断点接着做 ✔。
+* **停止与继续**：统筹和 Thread 都能停、能继续。停止只对运行中和等你审批的有效；“继续”是 `submit({ type: "continue" })`，从断点接着做，排在后面的消息也一起处理 ✔。
+* **急停**照用 `ext-governance`：冻结时不放行、不回报，`message_thread` 也改为排队；队列和欠着的结果都留在文档里，解冻后接着来。
+  * 被打断的 Thread 等用户点“继续”。
+  * 被打断的统筹在解冻时自动继续一次，因为它手里可能有还没告诉用户的结果 ✔；它只能分派和说话，自动继续没有对外后果。
+  * 统筹因模型出错停下时不自动重试：pi-durable 自己已经重试过，再加一层会在 `AUTH_DENIED` 时一直撞。项目列表和对话里显示“出错”，点“继续”、下一条消息或下一份回报都会让它接着处理。
 
-跑过的原型：随机混合派活、插话、用户说话、继续、批准、急停、解冻、模型出错和 `ask_user`，240 组里 SIGKILL 845 次，每条消息恰好到一次，每个结果恰好回报一次，冻结后没有再请求模型 ✔。
+跑过的原型：派活经过真的 `message_thread` 工具，随机混合插话、用户说话、继续、批准、急停、解冻、模型出错或截断、`ask_user`，240 组里 SIGKILL 477 次。每条消息恰好到一次；统筹每次发话之后的第一条正式回答都恰好回报一次；统筹收到最后一份回报后都答完了；没有消息留在队列里；冻结后没有再请求模型 ✔。
 
 #### D. 项目说明、习惯与项目记忆
 * **注入**：`NOTES.md` 的内容和项目记忆的目录（全部 `path` 与 `description`）都注入统筹和 Thread，否则模型不会想到去读。`NOTES.md` 由人写、很少变，和习惯一样做成 Section；目录随时会被别的 Thread 改，照 4.1 召回的做法附在消息末尾并移缓存断点，不做成 Section。习惯只读注入，按项目可关。
@@ -279,10 +283,15 @@ Thread 不带委派调研：它自己有网页工具，本来就在后台跑；�
 * **隔离到什么程度**：工具只能碰到自己项目的记忆。Thread 有 bash，按 4.2 已接受的残余风险，它仍能读写磁盘上的其他文件，包括 `NOTES.md` 和 `memory.sqlite`；它读到的恶意网页也可能被写进这个项目的记忆。worktree 只隔离文件和分支，不是安全沙箱。
 
 #### E. Worktree、代码与交付物
-* **新建**：先 `git fetch`，否则新 Thread 会从上次拉取时的旧代码开始；拉取失败或超时就把 git 的报错交给统筹，不用旧代码开工。再 `git worktree add --no-track -b thread/<slug>/<threadId> <目录> <基线>`，基线默认是远端默认分支。两个 Thread 同时拉取再新建，20 对都成功 ✔。`--no-track` 必须有：否则并行新建会抢 `.git/config` 的锁，10 对里失败 6 到 9 次，加上后 0 次 ✔。不需要自己写互斥锁。
-* **崩溃后重建**：重跑时发现目录或分支在、而项目文档里没有这个 Thread，依次执行 `git worktree remove -f -f <目录>`（失败也继续；没建完的登记带锁，要两个 `-f`）、删掉目录、把新建命令的 `-b` 换成 `-B` 再跑。只删目录再跑原命令会因为分支已存在而失败 ✔。在新建途中 SIGKILL，两组共 182 次里重建成功 180 次，其余 2 次是正好杀在写分支的瞬间，留下了这个分支的 `.lock` ✔；不为它加代码，`start_thread` 照常报错，统筹再派一次就是新的分支名。
-* **清理**：只在用户点的时候做。Thread 在跑、在排队、有待批，或 worktree 不在自己的分支上（那里的提交清理后找不回来），都拒绝并说明原因。用 `git worktree remove`，不带 `--force`：有没提交的文件时 git 会拒绝 ✔。提交在分支上的内容留着 ✔；`.gitignore` 忽略的文件（依赖、`.env`）会一起删掉，按钮旁写明。清理后这个 Thread 只能看，不再接受消息；要接着做就另开一个，分支还在。
-* **交出代码**：对外工具 `open_pr({ title, body, head })`，L2，用 `externalTool()` 定义，批准后推分支并开 PR。`head` 是要推的 commit，必须是完整的 40 位 SHA，`HEAD` 或分支名直接报错，不进审批；执行时和当前分支对不上就拒绝，推的也正是这个 commit，这样批准的就是看到的那份代码。凭据是 Vault 句柄，只在推送那一刻解密，不进命令行和 `.git/config`。
+* **新建**：先 `git fetch`，否则新 Thread 会从上次拉取时的旧代码开始；拉取失败或超时就把 git 的报错交给统筹，不用旧代码开工。再 `git worktree add --no-track -B thread/<slug>/<threadId> <目录> <基线>`，基线默认是远端默认分支。`--no-track` 必须有：否则并行新建会抢 `.git/config` 的锁，10 对里失败 6 到 9 次，加上后 0 次 ✔。用 `-B` 不用 `-b`，因为崩溃后重跑时分支可能已经在了。两个 Thread 同时拉取再新建，20 对都成功 ✔。不需要自己写互斥锁。
+* **删除**只有一段，清理和收拾残局都用它：`git worktree remove -f -f <目录>`（没建完的登记带锁，要两个 `-f`；失败也继续）、删掉目录、`git worktree prune`。
+* **启动时先扫一遍**，在 `resume()` 之前：`worktrees/` 下不属于任何 Thread 的（建到一半崩溃、或 `start_thread` 失败留下的），和所属 Thread 已清理的，都用上面那段删掉；之后 `start_thread` 重跑就能正常新建。新建途中 SIGKILL 100 次、清理途中 60 次，都能接着做完，分支上的提交都还在 ✔。极少数会留下这个分支的 `.lock`（182 次里 2 次），不为它加代码：`start_thread` 报错，统筹再派一次就是新的分支名。
+* **清理**：只在用户点的时候做。
+  * Thread 在跑、在排队、有待批、有没提交的文件（`git status`），或 worktree 不在自己的分支上（那里的提交清理后找不回来），都拒绝并说明原因。
+  * 查过之后先记下已清理，再删目录；中途重启由启动时那一遍接着删，不会卡在删了一半的状态。
+  * 提交在分支上的内容留着 ✔；`.gitignore` 忽略的文件（依赖、`.env`）会一起删掉，按钮旁写明。
+  * 清理后这个 Thread 只能看：5.2 的接口拒绝给它的消息和“继续”。要接着做就另开一个，分支还在。
+* **交出代码**：对外工具 `open_pr({ title, body, head })`，L2，用 `externalTool()` 定义，批准后推分支并开 PR；这个分支已经有开着的 PR 就只推送。`head` 是要推的 commit，必须是完整的 40 位 SHA，`HEAD` 或分支名直接报错，不进审批；执行时和当前分支对不上就拒绝，推的也正是这个 commit，这样批准的就是看到的那份代码。凭据是 Vault 句柄，只在推送那一刻解密，不进命令行和 `.git/config`。
 * **仓库**由用户先 clone 到常驻主机，用只读凭据；能写的凭据由用户放进 Vault。
 * **交付物**和 Goal 一样直接写进 `files/`，不经过 worktree，也不登记，最后一次回答里写明文件名；清理 worktree 不影响它。
 
@@ -300,7 +309,7 @@ Thread 不带委派调研：它自己有网页工具，本来就在后台跑；�
 
 | 视图 | 核心职责 | 关键交互 |
 | :--- | :--- | :--- |
-| **1. 主工作台 (`Chat + Live`)** | 主对话、按 Goal 折叠的 Side Chats、后台实时进度 | 顶部常驻状态条（活跃任务数、今日配额、**一键 `FREEZE` 急停按钮**）；对话流内联审批与交付物卡片。装了 `ext-projects` 时：左侧切换项目，中间是项目对话，右侧是 Thread 列表与状态，点开是它的对话、分支、停止 / 继续 / 完成；手机上右侧收进抽屉 |
+| **1. 主工作台 (`Chat + Live`)** | 主对话、按 Goal 折叠的 Side Chats、后台实时进度 | 顶部常驻状态条（活跃任务数、今日配额、**一键 `FREEZE` 急停按钮**）；对话流内联审批与交付物卡片。装了 `ext-projects` 时：左侧切换项目，中间是项目对话，右侧是 Thread 列表与状态，点开是它的对话、分支、停止 / 继续 / 完成 / 清理；项目对话也显示状态，能停止和继续；手机上右侧收进抽屉 |
 | **2. 待批收件箱 (`Approvals`)** | 汇总休眠等待 `ApprovalSignal` 的 L2/L3 动作 | 展示动作人话预览、风险级别、倒计时与一键「批准 / 拒绝」；写明来自哪个项目的哪个 Thread。`ask_user` 的卡片留在对话里，不混进审批 |
 | **3. 目标与交付物 (`Goals & Files`)** | 活跃 Goal 进度、交付物浏览与人工笔记 | 左侧 Goal 列表与手动巡检按钮；右侧直接渲染 `files/` 成品（屏蔽 `hidden_files/`）并支持在线编辑 `NOTES.md`；项目的 `files/`、`NOTES.md` 和项目记忆也在这里 |
 | **4. 记忆与进化 (`Memory & Dream`)** | 可视化 `memory-core` 认知底座 | 检索证据记忆、查看 `/memory explain` 溯源、管理 Habits、查看 Dream 时间线并一键 **`Undo` 回滚** |
@@ -318,7 +327,7 @@ GET/POST /api/suite/*         -> 极简管理接口：goals、files、memory/dre
 ```text
 GET/POST /api/suite/projects                    -> 列表；新建
 PATCH    /api/suite/projects/:slug              -> 名字、仓库、是否注入习惯
-POST     /api/suite/projects/:slug/threads/:id  -> { action: stop | continue | close | reopen | cleanup }
+POST     /api/suite/projects/:slug/threads/:id  -> { action: stop | continue | close | cleanup }；id 为 coordinator 时只有前两个
 GET/PUT  /api/suite/projects/:slug/memory       -> 目录与正文；改、删
 GET      /ws/projects/:slug                     -> 连上发一份完整快照，变了再发一份
 ```

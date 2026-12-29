@@ -33,8 +33,11 @@ export const subjects = (text: string): string[] => [...new Set([...tokens(text)
 /** Whether a word is made of everyday characters only, as 不要 and 我的 are. So are names such as 可可, so it may not rule a topic out. */
 export const everyday = (word: string): boolean => CJK.test(word) && [...word].every((character) => COMMON.has(character));
 
-/** Whether a term is about anything: 有问题 is not, as each of its words may be in any text. */
-export const telling = (term: string): boolean => tokens(term).some((word) => !COMMON.has(word));
+/**
+ * Whether a term is about anything. 有问题 is not, as each of its words may be in any text, nor is 不要, made of everyday
+ * characters. So are names such as 可可, but those mostly have one of them twice.
+ */
+export const telling = (term: string): boolean => tokens(term).some((word) => !COMMON.has(word)) && (!everyday(term) || /^(.)\1$/u.test(term));
 
 /**
  * Whether a text says a term: every word of it, in any English form and wherever it stands. 数据库的端口 says 数据库端口,

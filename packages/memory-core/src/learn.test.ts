@@ -79,7 +79,7 @@ test("a correction replaces what it corrects, though it shares no word with it",
 /** The requests, one a line, that bring back a memory with this content. */
 const found = (store: MemoryStore, content: string, requests: string) => requests.split("\n").filter((request) => recall(store, request).some((memory) => memory.content === content)).join("\n");
 /** None that a request can name. */
-const UNUSABLE = [undefined, null, "deploy", {}, [], [""], [5433], ["的", "问题", "how to", "我用"], ["有问题", "相关信息"]];
+const UNUSABLE = [undefined, null, "deploy", {}, [], [""], [5433], ["的", "问题", "how to", "我用"], ["有问题", "相关信息"], ["不要", "我的"]];
 
 test("what is learned is recalled by what it says when the reply gives it no terms to go by", async (t) => {
 	for (const terms of UNUSABLE)

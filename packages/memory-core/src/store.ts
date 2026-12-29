@@ -39,8 +39,8 @@ CREATE TABLE memories (
 	retired_in INTEGER REFERENCES dreams (id),
 	tidied INTEGER NOT NULL DEFAULT 0
 ) STRICT;
--- Memories that an undone Dream had put together, by what they went into. No Dream does so again until the user has said
--- one of them again.
+-- Memories that an undone Dream had put together, by what they went into. No Dream does so again unless one of those it
+-- puts together rests on something said since.
 CREATE TABLE apart (
 	memory INTEGER NOT NULL REFERENCES memories (id),
 	dream INTEGER NOT NULL REFERENCES dreams (id),
@@ -215,10 +215,8 @@ export class MemoryStore {
 
 	/** The user said it again, so it is to be looked at again. A message counts once for a memory. */
 	addEvidence(memory: number, { message, quote }: Evidence): void {
-		const { changes } = this.db.prepare("INSERT INTO evidence (memory, message, quote) VALUES (?, ?, ?) ON CONFLICT DO NOTHING").run(memory, message, quote);
-		if (!changes) return;
+		this.db.prepare("INSERT INTO evidence (memory, message, quote) VALUES (?, ?, ?) ON CONFLICT DO NOTHING").run(memory, message, quote);
 		this.untidy([memory]);
-		this.db.prepare("DELETE FROM apart WHERE memory = ? AND (SELECT at FROM messages WHERE id = ?) > (SELECT undone_at FROM dreams WHERE id = dream)").run(memory, message);
 	}
 
 	/** Take a memory out of use, for the one that replaces it if there is one. */
@@ -319,16 +317,20 @@ export class MemoryStore {
 		for (const id of ids) this.db.prepare("UPDATE memories SET tidied = 0 WHERE id = ?").run(id);
 	}
 
-	/** Whether an undo took any two of these apart. */
+	/** Whether an undo took any two of these apart and the user has said none of them since. */
 	apart(ids: readonly number[]): boolean {
 		return !!this.db
-			.prepare("SELECT 1 FROM apart JOIN json_each(?) ON memory = value GROUP BY dream, heir HAVING count(*) > 1")
+			.prepare(
+				`SELECT 1 FROM apart JOIN dreams ON dreams.id = dream WHERE memory IN (SELECT value FROM json_each(?1))
+				AND undone_at >= (SELECT max(at) FROM evidence JOIN messages ON messages.id = message WHERE memory IN (SELECT value FROM json_each(?1)))
+				GROUP BY dream, heir HAVING count(*) > 1`,
+			)
 			.get(JSON.stringify(ids));
 	}
 
-	/** What was taken apart from any of `ids` is to stay apart from this one too, which was made of them or is a part of them. */
-	keepApart(id: number, ids: readonly number[]): void {
-		this.db.prepare("INSERT OR IGNORE INTO apart SELECT ?, dream, heir FROM apart WHERE memory IN (SELECT value FROM json_each(?))").run(id, JSON.stringify(ids));
+	/** What stands apart from any of `ids`, by undoing a Dream later than `after`, stands apart from `id` too: one made of them, or one that had gone into them. */
+	keepApart(id: number, ids: readonly number[], after = 0): void {
+		this.db.prepare("INSERT OR IGNORE INTO apart SELECT ?, dream, heir FROM apart WHERE memory IN (SELECT value FROM json_each(?)) AND dream > ?").run(id, JSON.stringify(ids), after);
 	}
 
 	/** Memories in use that say the same to the letter, one of them new since the last Dream, but for what an undo took apart. */
@@ -336,12 +338,9 @@ export class MemoryStore {
 		return this.db
 			.prepare("SELECT json_group_array(id) AS ids FROM memories WHERE retired_at IS NULL GROUP BY kind, content HAVING count(*) > 1 AND NOT min(tidied) ORDER BY min(id)")
 			.all()
-			.map(({ ids }) => {
-				const same: number[] = [];
-				for (const id of (JSON.parse(ids as string) as number[]).sort((a, b) => a - b)) if (!this.apart([...same, id])) same.push(id);
-				return same.map((id) => this.memory(id)!);
-			})
-			.filter(({ length }) => length > 1);
+			.map(({ ids }) => (JSON.parse(ids as string) as number[]).sort((a, b) => a - b))
+			.filter((ids) => !this.apart(ids))
+			.map((ids) => ids.map((id) => this.memory(id)!));
 	}
 
 	/** The Dream that has not finished, or a new one. */
@@ -371,7 +370,7 @@ export class MemoryStore {
 	 * Take back what a Dream did: what it retired is in use again, and what it made is gone. Where the user has corrected
 	 * the result since, that part stays as it is and is counted in `kept`. Throws when a later Dream built on a result:
 	 * that one is to be undone first. What is back is looked at again, but no Dream puts together again what this took
-	 * apart until the user has said one of them again.
+	 * apart until the user has said some of it again.
 	 */
 	undoDream(dream: number, now = Date.now()): { restored: number; kept: number } {
 		return this.transaction(() => {
@@ -400,7 +399,7 @@ export class MemoryStore {
 			const heir = (id: number): number => (went.get(id) ? heir(went.get(id) as number) : id);
 			const groups = restored.map((id) => [id, heir(id)] as const);
 			for (const id of restored) this.db.prepare("UPDATE memories SET retired_at = NULL, replaced_by = NULL, retired_in = NULL WHERE id = ?").run(id);
-			for (const [id, into] of groups) this.keepApart(id, [into]);
+			for (const [id, into] of groups) this.keepApart(id, [into], dream);
 			this.forgetMade(undone.filter((row) => row.made_in === dream).map((row) => row.id as number), restored);
 			for (const [id, into] of groups)
 				for (const one of [id, into]) if (this.inUse(one)) this.db.prepare("INSERT OR IGNORE INTO apart VALUES (?, ?, ?)").run(one, dream, into);

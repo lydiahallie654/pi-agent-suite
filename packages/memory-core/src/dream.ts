@@ -15,6 +15,7 @@ const PROMPT = `You tidy the long-term memory of one person's assistant. The inp
 - {"merge": [ids], "kind", "content"}: these records say the same thing, in whatever words. "content" says it once, in the person's language, and nothing more.
 - {"retire": id, "by": id}: the first record no longer holds because the second, further down the list, gives a new value, a changed wish or a newer state of the same thing.
 
+"apart" lists pairs of records that the person wants to stand side by side: neither merge the two nor retire one for the other.
 "kind" is "preference" (how they want things done), "fact" (something about them, their people, projects or systems) or "state" (where a piece of work stands).
 Records of different subjects, projects, people or versions stay apart, however alike they read. So do records about one subject that each say something of their own: how often a thing was said is counted by what is merged. Keep names, numbers, paths, negations and conditions exactly. A record is merged or retired at most once, and the one after "by" stays: of three versions, the last retires both others. When in doubt, leave the records as they are.
 
@@ -64,7 +65,9 @@ export async function dream(store: MemoryStore, host: MemoryHost, signal: AbortS
 			return { ...total, finished: true };
 		}
 		const records = shown.map(({ id, kind, content, said }) => ({ id, kind, content, said: day(said) }));
-		const answer = await ask(host, PROMPT, JSON.stringify({ records }), signal);
+		// Told, so that it does not spend its one operation on what the user has undone.
+		const apart = shown.flatMap(({ id }, i) => shown.slice(i + 1).flatMap((later) => (store.apart([id, later.id]) ? [[id, later.id]] : [])));
+		const answer = await ask(host, PROMPT, JSON.stringify({ records, apart }), signal);
 		if (!answer || store.dreams().find(({ id }) => id === total.id)!.undoneAt) return total;
 		// The user has said something, or undone an earlier Dream, meanwhile: ask again about what there is now.
 		if (JSON.stringify(next(store, CALL_MEMORIES).shown) !== JSON.stringify(shown)) continue;

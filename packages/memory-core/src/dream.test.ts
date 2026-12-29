@@ -32,15 +32,19 @@ type Record_ = { id: number; kind: string; content: string; said: string };
 /** What a record is about in these tests: the word it begins with, or the first two Chinese characters. */
 const about = (content: string) => /^\w+|^../u.exec(content)![0];
 /** A host that answers with the operations `reply` makes of the records it is shown, told apart by what they are about. */
-function host(reply: (groups: Record_[][]) => unknown, allow = () => true): MemoryHost & { asked: string[][] } {
+function host(reply: (groups: Record_[][]) => unknown, allow = () => true): MemoryHost & { asked: string[][]; apart: string[][] } {
 	const asked: string[][] = [];
+	/** The pairs it was told to leave side by side. */
+	const told: string[][] = [];
 	return {
 		asked,
+		apart: told,
 		models: [{ id: "first" } as Model<Api>],
 		allow,
 		complete: async (_model, _prompt, input) => {
-			const { records } = JSON.parse(input) as { records: Record_[] };
+			const { records, apart } = JSON.parse(input) as { records: Record_[]; apart: number[][] };
 			asked.push(records.map(({ content }) => content));
+			told.push(...apart.map((pair) => pair.map((id) => records.find((record) => record.id === id)!.content)));
 			assert.ok(asked.length < 12, "asks without end");
 			assert.ok(records.length <= 40);
 			const operations = reply([...new Set(records.map(({ content }) => about(content)))].map((subject) => records.filter(({ content }) => about(content) === subject)));
@@ -403,6 +407,7 @@ test("a memory is recalled by all that recalled what a Dream retired for it, unt
 	const retire = (old: number, by: number) => host((groups) => (groups.flat().some(({ id }) => id === old) ? [{ retire: old, by }] : []));
 	assert.deepEqual(recalled(), [[docker], [podman], [k8s]]);
 	await dream(store, retire(docker, podman), never);
+	assert.deepEqual([store.search("都换成", 1), store.search("一律", 1)].map((found) => found.map(({ id }) => id)), [[podman], []], "found by what it says itself, not by what the other said");
 	assert.deepEqual(recalled(), [[podman], [podman], [k8s]]);
 	add("podman 的镜像放私有仓库", ["镜像"]);
 	await dream(store, retire(podman, k8s), never);
@@ -492,8 +497,9 @@ test("what an undo took apart no Dream puts together again, until the user says 
 		await dream(store, host(reply), never);
 		assert.equal(active(store).length, 1);
 		store.undoDream(1, START + 20 * DAY);
-		assert.equal((await dream(store, host(reply), never))?.finished, true);
-		assert.deepEqual(active(store), texts);
+		const model = host(reply);
+		assert.equal((await dream(store, model, never))?.finished, true);
+		assert.deepEqual([active(store), model.apart], [texts, [texts]]);
 
 		// What they had said before they undid it, and is learned only now, does not count.
 		for (const [day, left] of [[19, 2], [21, 1]] as const) {
@@ -507,12 +513,35 @@ test("what an undo took apart no Dream puts together again, until the user says 
 
 	// Nor by way of something made of one of them.
 	const { store, add } = empty(t);
-	const [, other] = [add("用 pnpm"), add("用 pnpm")];
-	await dream(store, host(() => []), never);
-	store.undoDream(1);
-	add("用 pnpm");
-	await dream(store, host(mergeAll("装依赖用 pnpm")), never);
-	assert.deepEqual([active(store), store.inUse(other)], [["用 pnpm", "用 pnpm"], true]);
+	const [, other] = [add("提交信息写英文", commit), add("提交信息用英文", commit)];
+	await dream(store, host(mergeAll("提交信息一律英文")), never);
+	store.undoDream(1, START + 20 * DAY);
+	add("commit message in English", commit); // said before the undo
+	const without = (records: Record_[]) => records.filter(({ id }) => id !== other);
+	const result = await dream(store, host((groups) => mergeAll("英文提交信息")([without(groups.flat()).length > 1 ? without(groups.flat()) : groups.flat()])), never);
+	assert.deepEqual([active(store), result?.merged, result?.dropped], [["提交信息用英文", "英文提交信息"], 1, 1]);
+
+	// What went into one of them only in a later Dream, undone as well, was never put together with the other.
+	const { store: three, add: tell } = empty(t);
+	const [docker, podman, nomad] = ["部署用 Docker", "部署改用 Podman", "部署试试 Nomad"].map((content) => tell(content, deploy)) as [number, number, number];
+	const replies = [[{ retire: docker, by: podman }], [{ merge: [podman, nomad], kind: "preference", content: "部署用 Podman 或 Nomad" }], [{ retire: docker, by: nomad }]];
+	for (const [i, operations] of replies.entries()) {
+		await dream(three, host(() => (three.dreams().length === i + 1 && three.inUse(docker) && three.inUse(nomad) ? operations : [])), never);
+		if (i < 2) three.undoDream(i + 1, START + (20 + i) * DAY);
+	}
+	assert.deepEqual(active(three), ["部署改用 Podman", "部署试试 Nomad"]);
+
+	// Said again in a memory of its own, to the letter or not, it overtakes the other, or is one with both.
+	for (const again of ["部署用 Docker", "部署还是用回 Docker"])
+		for (const reply of [([group]: Record_[][]) => group!.slice(0, -1).map(({ id }) => ({ retire: id, by: group!.at(-1)!.id })), mergeAll(again)]) {
+			const { store, add } = empty(t);
+			for (const content of ["部署用 Docker", "部署改用 Podman"]) add(content, deploy);
+			await dream(store, host(retire), never);
+			store.undoDream(1, START + 2 * DAY);
+			add(again, deploy);
+			await dream(store, host(reply), never);
+			assert.deepEqual(active(store), [again]);
+		}
 
 	// What it had put into two different ones is not apart by that.
 	const { store: two, add: say } = empty(t);
@@ -557,7 +586,7 @@ test("a Dream undone while the model thinks stops there, and learning then asks 
 	const before = contents(store);
 	let calls = 0;
 	const result = await dream(store, host((groups) => {
-		if (++calls === 2) store.undoDream(1);
+		if (++calls === 2) store.undoDream(1, START + 100 * DAY);
 		return pairs(groups);
 	}), never);
 	assert.deepEqual([calls, result?.finished], [2, false]);
@@ -579,7 +608,7 @@ test("a Dream undone while the model thinks stops there, and learning then asks 
 	const [made] = store.search("topic29", 1);
 	add("topic29 third29", ["topic29", "subject29"]);
 	const next = await dream(store, host((groups) => {
-		if (store.inUse(made!.id)) store.undoDream(2);
+		if (store.inUse(made!.id)) store.undoDream(2, START + 100 * DAY);
 		return pairs(groups);
 	}), never);
 	assert.deepEqual([next?.id, next?.finished, next?.merged, next?.dropped], [3, true, 0, 10], "what is back stays apart");

@@ -4,12 +4,15 @@ import { createServer } from 'node:http';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ModelRuntime, ModelRegistry, type ExtensionContext } from '@earendil-works/pi-coding-agent';
+import { googleGenerativeAIApi } from '@earendil-works/pi-ai/api/google-generative-ai.lazy';
+import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
+import { createModels, createProvider } from '@earendil-works/pi-ai/models';
 import { MemoryStore } from '../memory/memory-store.ts';
 import { evolveRouted } from '../memory/scheduler.ts';
 import { completeMemory } from './pi-api.ts';
 
-const credentials = { read: async () => undefined, list: async () => [], modify: async () => undefined, delete: async () => {} };
+const model = <A extends string>(provider: string, id: string, api: A, baseUrl: string) => ({ id, name: id, api, provider, baseUrl, reasoning: false, input: ['text' as const], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128_000, maxTokens: 16_384 });
+const key = (apiKey: string) => ({ apiKey: { name: 'synthetic', resolve: async () => ({ auth: { apiKey } }) } });
 
 test('real HTTP quota response switches to another Pi provider with its own auth, not a sibling model', async () => {
  const dir = mkdtempSync(join(tmpdir(), 'pme-fallback-http-'));
@@ -33,13 +36,13 @@ test('real HTTP quota response switches to another Pi provider with its own auth
  const port = (server.address() as {port:number}).port;
  let s: MemoryStore | undefined;
  try {
-  writeFileSync(join(dir,'models.json'),JSON.stringify({providers:{
-   'fixture-primary':{baseUrl:`http://127.0.0.1:${port}/primary/v1`,api:'openai-completions',apiKey:'synthetic-primary',models:[{id:'primary'},{id:'sibling'}]},
-   'fixture-backup':{baseUrl:`http://127.0.0.1:${port}/backup/v1`,api:'openai-completions',apiKey:'synthetic-backup',models:[{id:'backup'}]},
-  }}));
-  const runtime = await ModelRuntime.create({credentials,modelsPath:join(dir,'models.json'),modelsStorePath:join(dir,'catalog.json'),allowModelNetwork:false});
-  const registry = new ModelRegistry(runtime), primary = registry.find('fixture-primary','primary')!;
-  const ctx = {model:primary,modelRegistry:registry} as ExtensionContext;
+  const at = `http://127.0.0.1:${port}`;
+  const primary = model('fixture-primary','primary','openai-completions',`${at}/primary/v1`), sibling = model('fixture-primary','sibling','openai-completions',`${at}/primary/v1`);
+  const backup = model('fixture-backup','backup','openai-completions',`${at}/backup/v1`);
+  const models = createModels();
+  models.setProvider(createProvider({id:'fixture-primary',auth:key('synthetic-primary'),models:[primary,sibling],api:openAICompletionsApi()}));
+  models.setProvider(createProvider({id:'fixture-backup',auth:key('synthetic-backup'),models:[backup],api:openAICompletionsApi()}));
+  const ctx = {model:primary,modelRegistry:Object.assign(models,{getAvailable:()=>[primary,sibling,backup]})};
   writeFileSync(join(dir,'recovery.json'),JSON.stringify({fallbackModels:['fixture-backup/backup']}));
   s = new MemoryStore(dir);
   s.capture({id:'fixture',kind:'user',scope:'/fixture',content:'Remember Atlas uses SQLite.',createdAt:new Date().toISOString()});
@@ -51,7 +54,6 @@ test('real HTTP quota response switches to another Pi provider with its own auth
 });
 
 test('Google SDK error JSON is decoded without injecting unsupported fetch or matching prose', async () => {
- const dir = mkdtempSync(join(tmpdir(),'pme-google-http-'));
  let calls = 0;
  const server = createServer(async (req,res) => {
   for await (const _ of req) { /* drain */ } calls++;
@@ -61,12 +63,13 @@ test('Google SDK error JSON is decoded without injecting unsupported fetch or ma
  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
  try {
   const port = (server.address() as {port:number}).port;
-  writeFileSync(join(dir,'models.json'),JSON.stringify({providers:{'fixture-google':{baseUrl:`http://127.0.0.1:${port}`,api:'google-generative-ai',apiKey:'synthetic-google',models:[{id:'gemini-fixture'}]}}}));
-  const runtime = await ModelRuntime.create({credentials,modelsPath:join(dir,'models.json'),modelsStorePath:join(dir,'catalog.json'),allowModelNetwork:false,refreshOnCreate:false});
-  const registry = new ModelRegistry(runtime), ctx = {model:registry.find('fixture-google','gemini-fixture'),modelRegistry:registry} as ExtensionContext;
+  const gemini = model('fixture-google','gemini-fixture','google-generative-ai',`http://127.0.0.1:${port}`);
+  const models = createModels();
+  models.setProvider(createProvider({id:'fixture-google',auth:key('synthetic-google'),models:[gemini],api:googleGenerativeAIApi()}));
+  const ctx = {model:gemini,modelRegistry:Object.assign(models,{getAvailable:()=>[gemini]})};
   await assert.rejects(completeMemory(ctx,'Synthetic system','Synthetic input',AbortSignal.timeout(5000)),(e:any)=>{
    assert.equal(e.code,'rate_limit'); assert.equal(e.diagnostic.httpStatus,429); assert.ok(!JSON.stringify(e).includes('private-secret')); return true;
   });
   assert.equal(calls,1);
- } finally { server.closeAllConnections(); await new Promise<void>(resolve=>server.close(()=>resolve())); rmSync(dir,{recursive:true,force:true}); }
+ } finally { server.closeAllConnections(); await new Promise<void>(resolve=>server.close(()=>resolve())); }
 });

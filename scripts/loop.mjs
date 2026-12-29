@@ -83,7 +83,7 @@ export function nextTasks(plan, openTitles) {
 }
 
 const HOUR = 60 * 60 * 1000;
-/** Provisional until Phase 1 gives real samples. Completion needs no number: check holds a phase open until its exits are met. */
+/** Set by Victor. Completion needs no number: check holds a phase open until its exits are met. */
 const TARGETS = { hours: 24, quality: 0.9 };
 
 /**

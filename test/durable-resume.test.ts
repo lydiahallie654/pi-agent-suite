@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-test("a parked approval survives SIGKILL and the tool runs once", { timeout: 60_000 }, async (t) => {
+test("a parked approval survives SIGKILL and the tool runs once", { timeout: 20_000 }, async (t) => {
 	const directory = mkdtempSync(join(tmpdir(), "durable-resume-"));
 	const effects = join(directory, "effects.txt");
 	const start = (mode: string) => {

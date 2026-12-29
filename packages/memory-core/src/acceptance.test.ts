@@ -24,7 +24,7 @@ test("A1: captures, learns, recalls, dreams and undoes where no package is insta
 	assert.equal(execFileSync(process.execPath, ["src/acceptance.child.ts", "flow"], { cwd: directory, env: {}, encoding: "utf8" }), "flow done\n");
 });
 
-test("A2: a Dream killed while it merges leaves no half batch, and goes on without merging anything twice", { timeout: 60_000 }, async (t) => {
+test("A2: a Dream killed while it merges leaves no half batch, and goes on without merging anything twice", { timeout: 20_000 }, async (t) => {
 	const file = join(temporary(t), "memory.sqlite");
 	const store = new MemoryStore(file);
 	for (let i = 0; i < 30; i++)

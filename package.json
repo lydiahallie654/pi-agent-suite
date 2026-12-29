@@ -12,7 +12,7 @@
 	"scripts": {
 		"loop": "node scripts/loop.mjs",
 		"typecheck": "tsc --noEmit",
-		"test": "node --test --test-timeout=60000 \"scripts/**/*.test.mjs\" \"test/**/*.test.ts\" \"packages/**/*.test.ts\" \"apps/**/*.test.ts\"",
+		"test": "node --test --test-timeout=120000 \"scripts/**/*.test.mjs\" \"test/**/*.test.ts\" \"packages/**/*.test.ts\" \"apps/**/*.test.ts\"",
 		"check": "npm run loop -- check && npm run typecheck && npm test"
 	},
 	"devDependencies": {

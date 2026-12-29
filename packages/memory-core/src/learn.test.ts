@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { Api, Model, Usage } from "@earendil-works/pi-ai";
-import { learn, MemoryStore, ModelFailure, UnreadableReply, type MemoryHost } from "./index.ts";
+import { learn, MemoryStore, ModelFailure, recall, UnreadableReply, type MemoryHost } from "./index.ts";
 
 const usage: Usage = { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 const never = new AbortController().signal;
@@ -74,6 +74,37 @@ test("a correction replaces what it corrects, though it shares no word with it",
 		assert.deepEqual(input.earlier.map((message) => message.id), [first, second]);
 		return [];
 	}), never);
+});
+
+test("what is learned is recalled, whatever terms the reply gives it", async (t) => {
+	const content = "不要把周报发给 Hermes 小组";
+	// None that a request can name.
+	for (const terms of [undefined, null, "deploy", {}, [], [""], [5433], ["的", "问题", "how to", "我用"]]) {
+		const store = empty(t);
+		const [message] = say(store, "s1", content);
+		await learn(store, host(() => [{ message, quote: content, kind: "preference", content, terms }]), never);
+		const found = (requests: string[]) => requests.filter((request) => recall(store, request).length);
+		assert.deepEqual(found(["周报写好了", "ask Hermes"]), ["周报写好了", "ask Hermes"], JSON.stringify(terms));
+		assert.deepEqual(found(["写短点，不要太长", "这个问题怎么解决", "写一首关于秋天的诗"]), [], JSON.stringify(terms));
+	}
+});
+
+test("a correction comes back for all that brought back what it corrects, whatever terms the reply gives it", async (t) => {
+	for (const terms of [undefined, ["的"], ["容器"]]) {
+		const store = empty(t);
+		const [first] = say(store, "s1", "发布一律用 Docker，装包用 yarn");
+		await learn(store, host(() => [{ message: first, quote: "发布一律用 Docker，装包用 yarn", kind: "preference", content: "发布一律用 Docker，装包用 yarn", terms: ["部署", "deploy", "npm"] }]), never);
+		// Corrected in two parts, and then one of them once more.
+		const correct = async (text: string, contents: string[], replaces: string) => {
+			const [message] = say(store, "s1", text);
+			await learn(store, host(({ records }) => contents.map((content) => ({ message, quote: content, kind: "preference", content, terms, replaces: records.find((record) => record.content === replaces)!.id }))), never);
+		};
+		await correct("不对，用 podman，还有 pnpm", ["用 podman", "pnpm"], "发布一律用 Docker，装包用 yarn");
+		await correct("算了，nerdctl", ["nerdctl"], "用 podman");
+		for (const request of ["部署一下", "deploy the site", "npm 报错了"])
+			assert.deepEqual(recall(store, request).map(({ content }) => content).sort(), ["nerdctl", "pnpm"], `${JSON.stringify(terms)}: ${request}`);
+		assert.deepEqual(recall(store, "写一首关于秋天的诗"), []);
+	}
 });
 
 test("the same thing said in another session is one memory with both as evidence", async (t) => {

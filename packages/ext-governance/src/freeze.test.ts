@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { copyFileSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import type { FauxResponseStep } from "@earendil-works/pi-ai/providers/faux";
@@ -430,7 +430,8 @@ for (const [source, ask] of [
 ] as const)
 	for (const how of ["its conversation was already being stopped", "another freeze was at it", "the process ended during a freeze"])
 		test(`a freeze waits for a call of ${source} that the user is just being told of when ${how}`, async (t) => {
-			const home = temporary(t);
+			const home = join(temporary(t), "home");
+			mkdirSync(home);
 			const told: ApprovalRequest[] = [];
 			let arrive = () => {};
 			const notify = (request: ApprovalRequest) => (told.push(request), new Promise<boolean>((resolve) => (arrive = () => resolve(true))));
@@ -446,9 +447,8 @@ for (const [source, ask] of [
 			await eventually(async () => (await harness.inspect(context)).tasks.filter(({ state }) => state.kind === "running").length === 1 || undefined);
 			let at = { harness, governance };
 			if (how.startsWith("the")) {
-				const copy = join(home, "copy");
-				mkdirSync(copy);
-				for (const file of readdirSync(home).filter((name) => name !== "copy")) copyFileSync(join(home, file), join(copy, file));
+				const copy = `${home}, as the process left it`;
+				cpSync(home, copy, { recursive: true });
 				at = await open(copy, [never], extensions(copy));
 			}
 			const freezing = at.harness === harness ? governance.freeze(harness, context) : at.governance.start(at.harness, context);

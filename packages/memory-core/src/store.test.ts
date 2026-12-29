@@ -73,7 +73,7 @@ test("a transaction that throws leaves nothing", (t) => {
 		store.add({ kind: "fact", content: "half", terms: [], evidence: [said(store, "half")] });
 		throw new Error("stop");
 	}), /stop/);
-	assert.deepEqual(store.export(), { schema: SCHEMA_VERSION, messages: [], memories: [] });
+	assert.deepEqual(store.export(), { schema: SCHEMA_VERSION, messages: [], memories: [], dreams: [] });
 	assert.deepEqual(store.search("half", 5), []);
 });
 
@@ -82,6 +82,9 @@ test("a backup opens as a store of its own and never overwrites; the export has 
 	const store = open();
 	const old = store.add({ kind: "preference", content: "用 pnpm", terms: [], evidence: [said(store, "用 pnpm")] }, 2_000);
 	store.retire(old, store.add({ kind: "preference", content: "用 npm", terms: ["package manager"], evidence: [said(store, "改用 npm")] }, 3_000), 3_000);
+	store.finishDream(store.startDream(4_000), 5_000);
+	store.undoDream(1, 6_000);
+	store.startDream(7_000);
 	store.backup(file("copy.sqlite"));
 	assert.throws(() => store.backup(file("copy.sqlite")), /already exists/);
 	store.add({ kind: "fact", content: "said after the backup", terms: [], evidence: [said(store, "later")] });
@@ -98,6 +101,7 @@ test("a backup opens as a store of its own and never overwrites; the export has 
 			{ id: 1, kind: "preference", content: "用 pnpm", terms: [], createdAt: 2_000, retiredAt: 3_000, replacedBy: 2, evidence: [{ message: 1, quote: "用 pnpm" }] },
 			{ id: 2, kind: "preference", content: "用 npm", terms: ["package manager"], createdAt: 3_000, evidence: [{ message: 2, quote: "改用 npm" }] },
 		],
+		dreams: [{ id: 1, startedAt: 4_000, finishedAt: 5_000, undoneAt: 6_000 }, { id: 2, startedAt: 7_000 }],
 	});
 });
 

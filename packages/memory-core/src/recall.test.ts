@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { explain, MemoryStore, recall, type MemoryKind } from "./index.ts";
+import { LIVED } from "./test-lived.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = Date.UTC(2026, 11, 28);
@@ -18,44 +19,6 @@ function empty(t: TestContext) {
 	const ask = (question: string, limit?: number) => recall(store, question, limit, NOW).map((memory) => memory.content);
 	return { store, add, ask };
 }
-
-/** What a user may have said in a few weeks, each with the terms a model would give it. */
-const LIVED: Record<string, [content: string, ...terms: string[]]> = {
-	pnpm: ["装依赖一律用 pnpm，不用 yarn", "依赖", "dependencies", "包管理器", "package manager", "pnpm"],
-	commit: ["提交信息写英文，一句话说清为什么", "提交信息", "commit message", "git"],
-	diff: ["不要自动提交代码，先给我看 diff", "提交", "commit", "diff"],
-	friday: ["不要在周五下午部署", "部署", "deploy", "周五", "Friday"],
-	router: ["家里的路由器是 MikroTik，管理地址 192.168.88.1", "路由器", "router", "MikroTik", "RouterOS"],
-	nas: ["NAS 上的照片备份在 /volume1/photo，每周日凌晨同步", "NAS", "照片", "photos", "备份", "backup"],
-	hermes: ["Hermes keeps its data in PostgreSQL", "Hermes", "database", "数据库", "PostgreSQL"],
-	postgres: ["PostgreSQL listens on port 5433", "PostgreSQL", "端口", "port"],
-	piano: ["女儿每周三下午四点上钢琴课", "女儿", "daughter", "钢琴课", "piano lesson"],
-	blog: ["博客迁移到 Astro 做了一半，剩下评论功能", "博客", "blog", "Astro", "迁移", "migration"],
-	weekly: ["周报每周五下班前发给团队", "周报", "weekly report"],
-	chinese: ["回答用中文，术语保留英文", "语言", "language", "中文", "Chinese"],
-	cat: ["家里的猫叫豆豆，对鸡肉过敏", "猫", "cat", "宠物", "pet", "豆豆"],
-	dog: ["狗叫多多，三岁的柯基", "狗", "dog", "多多"],
-	coco: ["鹦鹉叫可可，怕冷", "鹦鹉", "可可"],
-	fish: ["金鱼叫点点", "金鱼", "点点"],
-	pm: ["我们的 PM 是小李", "PM", "产品经理", "product manager"],
-	ca: ["内网 CA 的根证书在保险柜", "CA", "根证书", "root certificate"],
-	ai: ["AI 助手的预算每月 50 美元", "AI", "预算", "budget"],
-	sha: ["发布包都要核对 SHA", "SHA", "校验", "checksum"],
-	stripe: ["计费走 Stripe API", "计费", "billing", "Stripe"],
-	pill: ["每天早上八点要吃降压药", "药", "medicine", "降压药"],
-	news: ["每天早上 8 点推送科技新闻摘要", "新闻", "news", "摘要"],
-	birthday: ["我的生日是 5 月 3 日", "生日", "birthday"],
-	son: ["儿子叫天天，7 岁，上小学二年级", "儿子", "son", "天天", "小学"],
-	car: ["车是 Model Y", "车", "car"],
-	port: ["生产库监听 5433", "数据库端口", "database port"],
-	sync: ["Weekly sync is Tuesday 3 PM", "weekly sync"],
-	lint: ["Always run the linter before pushing", "linter", "lint"],
-	test: ["每次改完代码都要跑测试", "测试", "test", "代码"],
-	travel: ["出行优先坐高铁，不坐飞机", "出行", "travel", "高铁"],
-	go: ["后端服务用 Go 写", "Go", "golang", "后端", "backend"],
-	home: ["Lives in Berlin and works from home", "Berlin", "柏林", "work from home"],
-	printer: ["打印机在二楼", "打印机", "printer", "问题"],
-};
 
 function lived(t: TestContext) {
 	const all = empty(t);
@@ -85,6 +48,8 @@ test("a request recalls what it names, in either language", (t) => {
 		"点点几岁了": "fish",
 		"ask the PM about this": "pm",
 		"CA 什么时候过期": "ca",
+		"AI 还剩多少预算": "ai",
+		"核对一下 SHA": "sha",
 		"写个 API 测试": "test",
 		"路由器重启了还是上不了网": "router",
 		"出行怎么安排": "travel",

@@ -1088,9 +1088,10 @@ export class MemoryStore {
 			// What the person says again is theirs as much as the first time, whether or not the reply names the record
 			// (btnalit/pi-memory-evolution#177). Only a message they typed, never a summary or another program's.
 			const typed = run.source.kind === "user" && !run.source.automated && !this.disownedSessions().has(sessionOfSource(run.source.id) ?? "");
+			const saidBy = (old: DurableMemory): SaidIn[] => [...messagesOf(old), ...typed ? [[run.source.id, run.source.createdAt] as SaidIn] : []];
 			const sayAgain = (old: DurableMemory) => after.set(old.id, { ...after.get(old.id) ?? old, sourceEntryId: run.source.id,
 				updatedAt: run.source.createdAt, evidence: incoming, status: "provisional", revision: old.revision + 1, seen: seenOf(old),
-				said: [...messagesOf(old), ...typed ? [[run.source.id, run.source.createdAt] as SaidIn] : []] });
+				said: saidBy(old) });
 			const restates = (old: DurableMemory | undefined): old is DurableMemory => !!old && typed && !targets.has(old.id) && active(after.get(old.id) ?? old)
 				&& old.layer !== "pinned" && mayReplace(old, incoming) && Date.parse(old.updatedAt) <= Date.parse(run.source.createdAt);
 			for (const [position, claim] of claims.entries()) {
@@ -1158,7 +1159,7 @@ export class MemoryStore {
 					else if (existing && existing.layer !== "pinned" && mayReplace(existing, incoming)
 						&& Date.parse(existing.updatedAt) <= Date.parse(run.source.createdAt)) {
 						after.set(existing.id, { ...existing, sourceEntryId: run.source.id, updatedAt: run.source.createdAt,
-							evidence: incoming, feedback: undefined, status: "provisional", revision: existing.revision + 1 });
+							evidence: incoming, feedback: undefined, status: "provisional", revision: existing.revision + 1, said: saidBy(existing) });
 						annotate(existing, claim.searchTerms);
 					} else annotate(existing, claim.searchTerms);
 				} else {
@@ -1172,8 +1173,9 @@ export class MemoryStore {
 				}
 			}
 			// The very message a record was learned from says it again, also where the reply leaves it out as unchanged.
-			if (typed) for (const old of run.memories) if (!after.has(old.id) && restates(old)
-				&& messagesOf(old).some(([id]) => normalized(this.sourceContent(id)?.content ?? "") === normalized(run.source.content))) sayAgain(old);
+			const text = normalized(run.source.content);
+			if (typed && text) for (const old of run.memories) if (!after.has(old.id) && restates(old)
+				&& messagesOf(old).some(([id]) => normalized(this.sourceContent(id)?.content ?? "") === text)) sayAgain(old);
 			const kept = this.keepQuotes(run, quoted, quotes, after);
 			// Aliases for a shown record the reply left standing. The only other way a record gains them
 			// is a claim that repeats its content word for word, and models do not copy a record out to

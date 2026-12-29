@@ -146,13 +146,14 @@ export function testimony(statement: string, sessions: ReadonlyMap<string, strin
 		if (!day || !HABIT_KINDS.has(r.kind) || r.evidence?.basis === "tool_observation" || disowned(r) || (now && disowned(now)) || read.turnedDown(r.content)) continue;
 		const text = wordsOf(o, read);
 		if (!text) continue;
+		// Whose words they are is read from the record as it stands: they may have said it again since dreaming first touched it.
 		// A correction is typed by the person as the record itself, whichever session says it since.
-		const corrected = r.evidence?.basis === "manual_correction", typed = messagesOf(r).filter(([id]) => sessionOfSource(id) === o.session);
-		const own = stated(r) && !r.notMine && (corrected || typed.length > 0);
+		const said = now ?? r, corrected = said.evidence?.basis === "manual_correction", typed = messagesOf(said).filter(([id]) => sessionOfSource(id) === o.session);
+		const own = stated(said) && !said.notMine && (corrected || typed.length > 0);
 		const later = (at: string) => !!from && Date.parse(at) > Date.parse(from), again = typed.filter(([, at]) => later(at));
 		// Every time they typed it in that session (btnalit/pi-memory-evolution#177): the last may only touch on what the first laid down.
 		const message = !own ? undefined : corrected ? r.content : (again.length ? again : typed).flatMap(([id]) => read.quote(id) ?? []).join("\n") || undefined;
-		const since = !!message && (corrected ? later(r.evidence!.at) : again.length > 0);
+		const since = !!message && (corrected ? later(said.evidence!.at) : again.length > 0);
 		const rank = Number(own) * 2 + Number(since) + containment(features(text), wanted), known = best.get(o.session);
 		if (!known || rank > known.rank) best.set(o.session, { rank, since, row: { session: o.session, day, text, ...(message ? { message } : {}), ...(own ? { own: heardIn(m, typed) } : {}) } });
 	}

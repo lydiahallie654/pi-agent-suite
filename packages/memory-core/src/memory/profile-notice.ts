@@ -21,7 +21,7 @@ export const NOTICE_TEXT_CHARS = 80;
 export const TURNED_DOWN_VERSIONS = 8;
 /** The last line of every notice. Undoing a version takes back what is right in it too, so one wrong
  * habit has its own way out here, and a place to say so: package.json's `bugs.url`. */
-export const NOTICE_HELP = "One wrong? /memory profile lists them with ids, /memory forget <id> takes one out. Tell us: https://github.com/btnalit/pi-memory-evolution/issues";
+export const NOTICE_HELP = "One wrong? /memory profile lists them with ids, /memory forget <id> takes one out. Tell us: https://github.com/lydiahallie654/pi-agent-suite/issues";
 
 /** Metadata `profile_notice`: per owner and place a habit applies, the last event (by rowid) said there;
  * `floor`, below which nothing is said for a place with no entry (set when the record was unreadable). */

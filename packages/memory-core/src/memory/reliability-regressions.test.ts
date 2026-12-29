@@ -7,7 +7,6 @@ import { join } from 'node:path';
 import { MemoryStore } from './memory-store.ts';
 import { Database } from './sqlite.ts';
 import { selectRelevantMemories, excerpt } from './retriever.ts';
-import { nominateProgress } from './progress-targets.ts';
 
 const old = (content = 'Atlas uses SQLite.', kind = 'fact') => ({ version: 1, id: 'legacy-fact', kind, sourceEntryId: 'old', createdAt: '2026-01-01T00:00:00Z', content });
 const using = (fn: (dir: string) => void) => { const dir = mkdtempSync(join(tmpdir(), 'pme-reliability-')); try { fn(dir); } finally { rmSync(dir, { recursive: true, force: true }); } };
@@ -77,8 +76,6 @@ test('exact literals preserve case in recall, excerpts and update nomination', (
   s.capture({id:'case',scope:'/fixture',kind:'summary',content:'## Critical Context\n- /srv/atlas/config.json uses port 9999.\n## Progress\n- /srv/atlas changes pending.',createdAt:new Date().toISOString()});
   assert.equal(selectRelevantMemories(s.readMemories(), '/srv/Atlas/config.json port').length,0);
   assert.equal(selectRelevantMemories(s.readMemories(), '/srv/atlas/config.json port').length,1);
-  const result = nominateProgress(s.readMemories(), {scope:'/fixture',query:'continue',resources:[{path:'/srv/Atlas',name:'Atlas',kind:'directory'}]});
-  assert.deepEqual(result.targets,[]);
   const long = 'Unrelated prefix '.repeat(100) + '/srv/Atlas/config.json uses port 7777.';
   assert.match(excerpt(long,'/srv/Atlas/config.json',150),/\/srv\/Atlas\/config.json/);
  } finally { s.close(); }

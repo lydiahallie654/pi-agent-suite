@@ -113,13 +113,13 @@ async function killAndResume(t: TestContext, scenario: "bash" | "web_fetch" | "r
 	return (await once(start("resume"), "message"))[0] as { kind: string; json: string }[];
 }
 
-test("after SIGKILL in the middle of a tool call, a restart finishes the run and tells the model about the interruption", { timeout: 60_000 }, async (t) => {
+test("after SIGKILL in the middle of a tool call, a restart finishes the run and tells the model about the interruption", { timeout: 20_000 }, async (t) => {
 	const [, result, answer] = (await killAndResume(t, "bash")).slice(-3);
 	assert.match(result.json, /"interrupted"/); // bash 不可重放，不能悄悄重跑
 	assert.match(answer.json, /"answered"/);
 });
 
-test("after SIGKILL in the middle of reading a page, a restart reads it again", { timeout: 60_000 }, async (t) => {
+test("after SIGKILL in the middle of reading a page, a restart reads it again", { timeout: 20_000 }, async (t) => {
 	let reached!: () => void;
 	const hanging = new Promise<void>((resolve) => (reached = resolve));
 	let requests = 0;
@@ -130,14 +130,14 @@ test("after SIGKILL in the middle of reading a page, a restart reads it again", 
 	assert.match(entries.at(-2)!.json, /read after the restart/);
 });
 
-test("after SIGKILL in the middle of a research whose tool call had not settled, a restart finishes that research and reports once", { timeout: 60_000 }, async (t) => {
+test("after SIGKILL in the middle of a research whose tool call had not settled, a restart finishes that research and reports once", { timeout: 20_000 }, async (t) => {
 	const entries = await killAndResume(t, "research");
 	assert.match(entries.find((entry) => entry.kind === "pi.tool-result")!.json, /Research started/); // 不能说成中断，否则模型会再委派一次
 	assert.match(entries.at(-2)!.json, /found after the restart/);
 	assert.equal(entries.filter((entry) => entry.kind === "suite.research").length, 1);
 });
 
-test("the real entry point stays up while idle and stops cleanly on SIGTERM", { timeout: 60_000 }, async (t) => {
+test("the real entry point stays up while idle and stops cleanly on SIGTERM", { timeout: 20_000 }, async (t) => {
 	const user = mkdtempSync(join(tmpdir(), "agent-daemon-home-"));
 	t.after(() => rmSync(user, { recursive: true, force: true }));
 	mkdirSync(join(user, ".pi-agent-suite"));

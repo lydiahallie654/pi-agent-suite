@@ -44,7 +44,7 @@ function setup(t: TestContext) {
 }
 
 for (const [who, model] of [["the model", "asks"], ["a code mode script", "scripts"]] as const) {
-	test(`a call of ${who} that waits for approval survives SIGKILL, and runs once when approved`, { timeout: 60_000 }, async (t) => {
+	test(`a call of ${who} that waits for approval survives SIGKILL, and runs once when approved`, { timeout: 20_000 }, async (t) => {
 		const { home, start } = setup(t);
 		const first = start(model);
 		const asked = await first.waiting();
@@ -65,7 +65,7 @@ for (const [who, model] of [["the model", "asks"], ["a code mode script", "scrip
 	});
 }
 
-test("a call that was sent when the process died is not repeated: the model learns it was interrupted, and asks again", { timeout: 60_000 }, async (t) => {
+test("a call that was sent when the process died is not repeated: the model learns it was interrupted, and asks again", { timeout: 20_000 }, async (t) => {
 	const { home, start } = setup(t);
 	const first = start("asks", "hang");
 	const asked = await first.waiting();
@@ -85,7 +85,7 @@ test("a call that was sent when the process died is not repeated: the model lear
 	assert.deepEqual(lines(home, "notified"), [asked.key, asked.key]);
 });
 
-test("a freeze that the process did not live to finish is finished after the restart, and keeps the call that waits", { timeout: 60_000 }, async (t) => {
+test("a freeze that the process did not live to finish is finished after the restart, and keeps the call that waits", { timeout: 20_000 }, async (t) => {
 	const { home, run } = setup(t);
 	const first = run("freeze.child.ts", "freeze");
 	const asked = await first.waiting();

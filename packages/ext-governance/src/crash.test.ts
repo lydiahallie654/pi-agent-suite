@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -84,6 +84,21 @@ test("a call that was sent when the process died is not repeated: the model lear
 	assert.deepEqual(lines(home, "sent"), ["bob", "bob"]);
 	assert.deepEqual(lines(home, "notified"), [asked.key, asked.key]);
 });
+
+for (const [who, model] of [["the model", "asks"], ["a code mode script", "scripts"]] as const)
+	for (const what of ["a freeze", "the user"] as const)
+		test(`a call of ${who} that was sent when the process died, and that ${what} stops after the restart, may have run: the model learns it`, { timeout: 10_000 }, async (t) => {
+			const { home, start } = setup(t);
+			const first = start(model, "hang");
+			await first.waiting();
+			first.approve();
+			await first.sent();
+			await first.kill();
+
+			if (what === "a freeze") writeFileSync(join(home, ".killswitch"), "");
+			assert.match(await start("stops").seen(), /was aborted and may have partially run/);
+			assert.deepEqual(lines(home, "sent"), ["bob"]);
+		});
 
 test("a freeze that the process did not live to finish is finished after the restart, and keeps the call that waits", { timeout: 20_000 }, async (t) => {
 	const { home, run } = setup(t);

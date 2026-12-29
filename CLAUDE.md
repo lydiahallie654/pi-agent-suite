@@ -53,7 +53,7 @@
 ## 代码
 
 - TypeScript 由 Node 直接运行，没有构建步骤：import 带 `.ts` 后缀，不用 `enum` 等需要转译的语法。测试用 `node:test`，放在被测文件旁边。
-- 测试不用真实模型和 API key：模型用 pi-ai 的 `fauxProvider`，崩溃恢复用真实子进程加 `SIGKILL`，写法见 `test/durable-resume.test.ts`。起子进程的用例自己写超时（用 `execFileSync` 的写在它的参数里，用例的上限管不到），同一个文件里加起来要小于 `npm test` 的 120 秒：文件先超时的话，子进程没人清理，整套测试不会退出。
+- 测试不用真实模型和 API key：模型用 pi-ai 的 `fauxProvider`，崩溃恢复用真实子进程加 `SIGKILL`，写法见 `test/durable-resume.test.ts`；`harness.close()` 会把还没落盘的内容写完，不等于崩溃。起子进程的用例自己写超时（用 `execFileSync` 的写在它的参数里，用例的上限管不到），同一个文件里加起来要小于 `npm test` 的 120 秒：文件先超时的话，子进程没人清理，整套测试不会退出。
 - Pi 的包锁定精确版本。`@earendil-works/pi-durable` 的 API 会不经通知改变，用之前读 `node_modules` 里的 README 和 `.d.ts`，不凭记忆写。方案或代码要依赖它的某个行为（中止、重启、归属、默认值）时，先用 `fauxProvider` 跑出来再写，不靠推断。升级单独开 PR。
 - 这个仓库是公开的：不提交凭据、真实记忆数据和个人信息。
 

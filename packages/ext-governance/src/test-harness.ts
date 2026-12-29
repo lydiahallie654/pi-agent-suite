@@ -1,4 +1,5 @@
 // A Harness with the governance extension and a scripted model, for the tests of this package.
+import assert from "node:assert/strict";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
@@ -27,6 +28,13 @@ export const answers = (seen: (text: string) => void = () => {}): FauxResponseSt
 
 export type Opened = { harness: Harness; governance: Governance; root: Awaited<ReturnType<Harness["root"]>>; go(requestId?: string): ReturnType<Awaited<ReturnType<Harness["root"]>>["submit"]> };
 
+/** Those that a test opened. One that it leaves open, as when it fails, would keep the process from ending. */
+const harnesses = new Set<Harness>();
+export async function closeAll(): Promise<void> {
+	await Promise.all(Array.from(harnesses, (harness) => harness.close(context)));
+	harnesses.clear();
+}
+
 export async function open(home: string, model: FauxResponseStep[], extensions: Extension[], options: Partial<GovernanceOptions> & { now?: () => number } = {}): Promise<Opened> {
 	const faux = fauxProvider();
 	faux.setResponses(model);
@@ -45,6 +53,7 @@ export async function open(home: string, model: FauxResponseStep[], extensions: 
 	registry.install(governance.extension);
 
 	const harness = await Harness.open(await openNodeSqliteStorage(join(home, "durable.sqlite")), { models, registry, ...(options.now && { now: options.now }) }, context);
+	harnesses.add(harness);
 	const root = await harness.root(context, { agent: { model: { provider, modelId } } });
 	return { harness, governance, root, go: (requestId = "request-1") => root.submit({ type: "input", content: "go", requestId }, context) };
 }
@@ -84,10 +93,13 @@ export const Reporter = defineTask<{ to: ConversationId; next?: TaskId }, { phas
 export const append = (home: string, file: string, line: string): void => appendFileSync(join(home, file), `${line}\n`);
 export const lines = (home: string, file: string): string[] => (existsSync(join(home, file)) ? readFileSync(join(home, file), "utf8").trimEnd().split("\n") : []);
 
+/** Gives up before the test does: a test that times out does not stop what it started, so the process would go on waiting. */
 export async function eventually<T>(read: () => T | undefined | Promise<T | undefined>): Promise<T> {
+	const end = Date.now() + 3_000;
 	for (;;) {
 		const value = await read();
 		if (value !== undefined) return value;
+		assert.ok(Date.now() < end, `still waiting for ${read}`);
 		await new Promise((resolve) => setTimeout(resolve, 10));
 	}
 }

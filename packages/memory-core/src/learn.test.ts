@@ -76,34 +76,62 @@ test("a correction replaces what it corrects, though it shares no word with it",
 	}), never);
 });
 
-test("what is learned is recalled, whatever terms the reply gives it", async (t) => {
-	const content = "不要把周报发给 Hermes 小组";
-	// None that a request can name.
-	for (const terms of [undefined, null, "deploy", {}, [], [""], [5433], ["的", "问题", "how to", "我用"]]) {
+/** The requests, one a line, that bring back a memory with this content. */
+const found = (store: MemoryStore, content: string, requests: string) => requests.split("\n").filter((request) => recall(store, request).some((memory) => memory.content === content)).join("\n");
+/** None that a request can name. */
+const UNUSABLE = [undefined, null, "deploy", {}, [], [""], [5433], ["的", "问题", "how to", "我用"], ["有问题", "相关信息"]];
+
+test("what is learned is recalled by what it says when the reply gives it no terms to go by", async (t) => {
+	for (const terms of UNUSABLE)
+		for (const [content, asked, others] of [
+			["不要把周报发给 Hermes 小组", "周报写好了\nask Hermes", "写短点，不要太长\n这个问题怎么解决\n写一首关于秋天的诗"],
+			["我儿子叫一一", "给一一买什么礼物", "一下就好\n再来一个"],
+			["The cat is called 可可", "可可该打疫苗了", "可不可以快一点"],
+		] as const) {
+			const store = empty(t);
+			const [message] = say(store, "s1", content);
+			await learn(store, host(() => [{ message, quote: content, kind: "preference", content, terms }]), never);
+			assert.deepEqual([found(store, content, asked), found(store, content, others)], [asked, ""], JSON.stringify(terms));
+		}
+});
+
+test("a correction is recalled by its own terms, or what it says, and by all that brought back what it corrects", async (t) => {
+	const learnt = async (store: MemoryStore, text: string, items: Record<string, unknown>[]) => {
+		const [message] = say(store, "s1", text);
+		await learn(store, host(({ records }) => items.map(({ corrects = [], ...item }) => ({ message, quote: item.content, kind: "preference", ...item, replaces: (corrects as string[]).map((old) => records.find(({ content }) => content === old)!.id) }))), never);
+	};
+	for (const terms of [...UNUSABLE, ["容器"]]) {
+		const own = Array.isArray(terms) && terms[0] === "容器" ? "容器起不来" : "podman 起不来";
+		// One that corrects two.
 		const store = empty(t);
-		const [message] = say(store, "s1", content);
-		await learn(store, host(() => [{ message, quote: content, kind: "preference", content, terms }]), never);
-		const found = (requests: string[]) => requests.filter((request) => recall(store, request).length);
-		assert.deepEqual(found(["周报写好了", "ask Hermes"]), ["周报写好了", "ask Hermes"], JSON.stringify(terms));
-		assert.deepEqual(found(["写短点，不要太长", "这个问题怎么解决", "写一首关于秋天的诗"]), [], JSON.stringify(terms));
+		await learnt(store, "发布一律用 Docker，装包用 yarn", [{ content: "发布一律用 Docker", terms: ["部署", "deploy"] }, { content: "装包用 yarn", terms: ["npm"] }]);
+		await learnt(store, "不对，都用 podman", [{ content: "都用 podman", terms, corrects: ["发布一律用 Docker", "装包用 yarn"] }]);
+		const requests = `${own}\n部署一下\ndeploy the site\nnpm 报错了`;
+		assert.equal(found(store, "都用 podman", requests), requests, JSON.stringify(terms));
+		assert.equal(found(store, "都用 podman", "写一首关于秋天的诗"), "");
+		// Two that each correct a part of one, which itself corrected another.
+		await learnt(store, "算了，nerdctl，还有 pnpm", [{ content: "nerdctl", corrects: ["都用 podman"] }, { content: "pnpm", corrects: ["都用 podman"] }]);
+		for (const content of ["nerdctl", "pnpm"]) assert.equal(found(store, content, `${content} 起不来\n${requests.slice(own.length + 1)}`), `${content} 起不来\n${requests.slice(own.length + 1)}`, JSON.stringify(terms));
 	}
 });
 
-test("a correction comes back for all that brought back what it corrects, whatever terms the reply gives it", async (t) => {
-	for (const terms of [undefined, ["的"], ["容器"]]) {
+test("a correction goes by the terms of what it corrects as they are when the answer comes, not as they were asked about", async (t) => {
+	for (const undone of [false, true]) {
 		const store = empty(t);
-		const [first] = say(store, "s1", "发布一律用 Docker，装包用 yarn");
-		await learn(store, host(() => [{ message: first, quote: "发布一律用 Docker，装包用 yarn", kind: "preference", content: "发布一律用 Docker，装包用 yarn", terms: ["部署", "deploy", "npm"] }]), never);
-		// Corrected in two parts, and then one of them once more.
-		const correct = async (text: string, contents: string[], replaces: string) => {
-			const [message] = say(store, "s1", text);
-			await learn(store, host(({ records }) => contents.map((content) => ({ message, quote: content, kind: "preference", content, terms, replaces: records.find((record) => record.content === replaces)!.id }))), never);
-		};
-		await correct("不对，用 podman，还有 pnpm", ["用 podman", "pnpm"], "发布一律用 Docker，装包用 yarn");
-		await correct("算了，nerdctl", ["nerdctl"], "用 podman");
-		for (const request of ["部署一下", "deploy the site", "npm 报错了"])
-			assert.deepEqual(recall(store, request).map(({ content }) => content).sort(), ["nerdctl", "pnpm"], `${JSON.stringify(terms)}: ${request}`);
-		assert.deepEqual(recall(store, "写一首关于秋天的诗"), []);
+		const [one, two] = say(store, "s0", "发布走 Docker 容器", "容器一律 podman");
+		const add = (message: number, content: string, terms: string[]) => store.add({ kind: "fact", content, terms, evidence: [{ message, quote: content }] });
+		const ids = [add(one!, "发布走 Docker 容器", ["上线"]), add(two!, "容器一律 podman", ["podman"])] as const;
+		store.learned([one!, two!]);
+		const dream = store.startDream();
+		if (undone) store.retire(...ids, Date.now(), dream);
+		const [message] = say(store, "s1", "podman 换成 nerdctl");
+		await learn(store, host(() => {
+			// While the model thinks, a Dream lets it stand for the other one, or is undone.
+			if (undone) store.undoDream(dream);
+			else store.retire(...ids, Date.now(), dream);
+			return [{ message, quote: "podman 换成 nerdctl", kind: "fact", content: "容器一律 nerdctl", terms: ["nerdctl"], replaces: [ids[1]] }];
+		}), never);
+		assert.equal(found(store, "容器一律 nerdctl", "准备上线\npodman 起不来"), undone ? "podman 起不来" : "准备上线\npodman 起不来");
 	}
 });
 

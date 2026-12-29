@@ -1,7 +1,7 @@
 import type { Usage } from "@earendil-works/pi-ai";
 import { ask, listIn, UnreadableReply, type MemoryHost } from "./host.ts";
 import type { Memory, MemoryKind, MemoryStore, Message, NewMemory } from "./store.ts";
-import { day, ends, everyday, sayer, subjects } from "./words.ts";
+import { day, ends, everyday, subjects, telling } from "./words.ts";
 
 const BATCH_BYTES = 24_000;
 const BATCH_MESSAGES = 8;
@@ -104,10 +104,11 @@ function apply(store: MemoryStore, item: Record<string, unknown>, said: Readonly
 	const memory = asMemory(item);
 	if (!memory) return "dropped";
 	const replaces = [item.replaces].flat().filter((old): old is number => records.has(old as number));
-	// Nothing but its terms brings a memory back. One that came without any goes by what it says, and a correction comes
-	// back for all that brought back what it corrects.
-	const terms = memory.terms.length ? memory.terms : subjects(memory.content).filter((word) => !everyday(word));
-	const id = store.add({ ...memory, terms: [...new Set([...terms, ...replaces.flatMap((old) => records.get(old)!.terms)])], evidence: [evidence] });
+	// Nothing but its terms brings a memory back. One that came without any goes by what it says, less words such as 不要:
+	// a name made of everyday characters, as 可可 is, mostly has one of them twice.
+	const terms = memory.terms.length ? memory.terms : subjects(memory.content).filter((word) => !everyday(word) || /^(.)\1$/u.test(word));
+	// A correction comes back for all that brings back what it corrects, a Dream having changed that meanwhile or not.
+	const id = store.add({ ...memory, terms: [...new Set([...terms, ...replaces.flatMap((old) => store.memory(old)!.terms)])], evidence: [evidence] });
 	// Two items may each correct a part of one record: the first retires it.
 	for (const old of replaces) if (store.inUse(old)) store.retire(old, id);
 	return replaces.length ? "replaced" : "added";
@@ -121,8 +122,8 @@ function quotes(text: string | undefined, quote: string): boolean {
 
 const KINDS: readonly unknown[] = ["preference", "fact", "state"] satisfies MemoryKind[];
 
-/** The kind and content a reply gives a memory, or undefined when they are not usable, and those of its terms a request can name. */
+/** The kind and content a reply gives a memory, or undefined when they are not usable, and those of its terms that are about anything. */
 export function asMemory({ kind, content, terms }: Record<string, unknown>): Omit<NewMemory, "evidence"> | undefined {
 	if (!KINDS.includes(kind) || typeof content !== "string" || !content.trim()) return undefined;
-	return { kind: kind as MemoryKind, content: content.trim(), terms: Array.isArray(terms) ? terms.filter((term) => typeof term === "string" && sayer(term)(term)) : [] };
+	return { kind: kind as MemoryKind, content: content.trim(), terms: Array.isArray(terms) ? terms.filter((term) => typeof term === "string" && telling(term)) : [] };
 }

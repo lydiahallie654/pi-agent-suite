@@ -176,6 +176,67 @@ test("a freeze stops an approved call that is being carried out", async (t) => {
 	await harness.close(context);
 });
 
+for (const [who, ask] of [
+	["the model", calls("send", { to: "bob" })],
+	["a script", calls("codemode", { code: `await tools.send({ to: "bob" });` })],
+] as const)
+	for (const [what, stop] of [
+		["the user", async ({ root }) => void (await root.abort(context))],
+		["a freeze", async ({ harness, governance }) => void (await governance.freeze(harness, context))],
+		["a freeze after a restart", async ({ harness }, home) => (writeFileSync(join(home, ".killswitch"), ""), harness.close(context))],
+	] satisfies [string, (opened: Opened, home: string) => Promise<void>][])
+		test(`when ${what} stops a call of ${who} that was sent, the model learns that it may have run`, async (t) => {
+			const home = temporary(t);
+			const sending = [defineExtension({ name: "sending", tools: [sendTool(home, { then: stopped })] })];
+			const before = await open(home, [ask], sending);
+			await before.go();
+			await before.governance.decide(before.harness, { ...(await waiting(before)), allow: true }, context);
+			await eventually(() => lines(home, "sent")[0]);
+			await stop(before, home);
+			await before.harness.close(context);
+
+			let told = "";
+			const after = await open(home, [answers((result) => (told = result))], sending);
+			await after.governance.start(after.harness, context);
+			await after.governance.unfreeze(after.harness, context);
+			await (await after.go("request-2")).wait(context);
+			assert.match(told, /was aborted and may have partially run/);
+			assert.deepEqual(lines(home, "sent"), ["bob"]);
+			await after.harness.close(context);
+		});
+
+test("when a script is stopped while its second call waits, the model learns that it may have run", async (t) => {
+	const home = temporary(t);
+	let told = "";
+	const script = calls("codemode", { code: `await tools.send({ to: "bob" });\nawait tools.send({ to: "ann" });` });
+	const opened = await open(home, [script, answers((result) => (told = result))], extensions(home));
+	await opened.go();
+	const bob = await waiting(opened);
+	await opened.governance.decide(opened.harness, { ...bob, allow: true }, context);
+	await eventually(async () => (await waiting(opened)).key !== bob.key || undefined);
+	await opened.root.abort(context);
+	await (await opened.go("request-2")).wait(context);
+	assert.match(told, /was aborted and may have partially run/);
+	assert.deepEqual(lines(home, "sent"), ["bob"]);
+	await opened.harness.close(context);
+});
+
+test("a call that is stopped before it was approved has not run, whatever ran beside it, and the model is told so", async (t) => {
+	const home = temporary(t);
+	let told: string[] = [];
+	const model: FauxResponseStep = ({ messages }) => {
+		told = messages.filter(({ role }) => role === "toolResult").map(({ content }) => /Tool \w+ was[\w ]*/.exec(JSON.stringify(content))![0]);
+		return fauxAssistantMessage("done");
+	};
+	const opened = await open(home, [both(), model], extensions(home));
+	await opened.go();
+	await eventually(async () => (await opened.governance.pending(opened.harness, context)).length + lines(home, "work").length === 2 || undefined);
+	await opened.root.abort(context);
+	await (await opened.go("request-2")).wait(context);
+	assert.deepEqual(told, ["Tool work was aborted and may have partially run", "Tool send was aborted"]);
+	await opened.harness.close(context);
+});
+
 test("a freeze keeps a call that the user is just being told of", async (t) => {
 	const home = temporary(t);
 	const told: ApprovalRequest[] = [];

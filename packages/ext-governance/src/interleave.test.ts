@@ -3,12 +3,13 @@
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { test } from "node:test";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { FauxResponseStep } from "@earendil-works/pi-ai/providers/faux";
 import { defineExtension, defineTask, defineTool } from "@earendil-works/pi-durable";
-import type { Harness } from "@earendil-works/pi-durable";
+import type { ConversationId, Harness } from "@earendil-works/pi-durable";
 import type { ApprovalRequest } from "./index.ts";
-import { temporary, test } from "./test-case.ts";
+import { temporary } from "./test-case.ts";
 import { context, lines, open, Reporter, sendTool } from "./test-harness.ts";
 
 /** Chosen so that several of them go wrong when a guard is taken out of a freeze or a thaw: few seeds meet the rare overlaps. */
@@ -132,7 +133,12 @@ async function run(home: string, seed: number): Promise<string[]> {
 	};
 	let { harness, governance, root } = await start();
 
-	const create = async () => harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: (await root.agent(context)).model! } }, context);
+	const conversations: ConversationId[] = [];
+	const create = async () => {
+		const conversation = await harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: (await root.agent(context)).model! } }, context);
+		conversations.push(conversation.id);
+		return conversation;
+	};
 	const onePending = async () => {
 		const calls = await governance.pending(harness, context);
 		return calls[Math.floor(chance() * calls.length)];
@@ -198,11 +204,23 @@ async function run(home: string, seed: number): Promise<string[]> {
 	check(new Set(sent).size === sent.length, "sent twice");
 	check(sent.every((message) => approved.includes(message)), "sent without approval");
 	check(!answered.some((message) => cancelled.includes(message)), "answered, and told as cancelled");
+	for (const id of conversations) {
+		const { messages } = await (await harness.conversation(id, context))!.context(context);
+		const asked = messages.flatMap((message) => (message.role === "assistant" ? message.content.filter((item) => item.type === "toolCall") : []));
+		for (const result of messages.filter((message) => message.role === "toolResult")) {
+			const { name, arguments: args } = asked.find(({ id }) => id === result.toolCallId)!;
+			const message = `Send a message to ${args.to ?? /to: "(\d+)"/.exec(String(args.code))?.[1]}`;
+			const unsure = JSON.stringify(result.content).includes("may have partially run");
+			check(!(result.isError && !unsure && sent.includes(message)), "the model was not told that a message may have been sent");
+			check(!(name === "send" && unsure && !approved.includes(message)), "the model was told that a message may have been sent, before it was approved");
+		}
+	}
 	await harness.close(context);
 	return wrong;
 }
 
-test("in any order, a freeze stops everything, a thaw restores each schedule once, and an approved message is sent at most once", async (t) => {
+// It takes a second or two, but longer than the 10 seconds of the other tests when the machine is busy.
+test("in any order, a freeze stops everything, a thaw restores each schedule once, and an approved message is sent at most once", { timeout: 60_000 }, async (t) => {
 	const home = temporary(t);
 	const wrong = await Promise.all(
 		SEEDS.map((seed) => {

@@ -14,37 +14,42 @@ const RUNS = 16;
 const STEPS = 12;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-/** Settles when `signal` aborts, up to `ms` later. */
-const stopping = async (signal: AbortSignal, ms: number) => {
-	if (!signal.aborted) await new Promise((resolve) => signal.addEventListener("abort", resolve));
-	await sleep(Math.random() * ms);
-};
+const aborted = (signal: AbortSignal) => new Promise<unknown>((resolve) => (signal.aborted ? resolve(null) : signal.addEventListener("abort", resolve)));
 
-/** Runs until it is stopped. */
-const Schedule = defineTask<{}, { phase: "run" }, null>({
+/** The same numbers from 0 to 1 for the same seed. */
+function random(seed: number): () => number {
+	let state = seed * 7919;
+	return () => (state = (state * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+}
+
+/** Runs until it is stopped, which takes `slow` milliseconds. */
+const Schedule = defineTask<{ slow: number }, { phase: "run" }, null>({
 	name: "test.schedule",
 	version: 1,
 	initial: () => ({ phase: "run" }),
-	phases: { run: (_task, runtime) => stopping(runtime.signal, 0) },
-	abort: async (_task, runtime, ctx) => {
-		await sleep(Math.random() * 60);
+	phases: { run: async (_task, runtime) => void (await aborted(runtime.signal)) },
+	abort: async (task, runtime, ctx) => {
+		await sleep(task.input.slow);
 		await runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), ctx);
 	},
 });
 
 const schedules = async (harness: Harness) => (await harness.inspect(context)).tasks.filter(({ record }) => record.kind === "test.schedule");
 
-/** Takes random steps, and returns what is wrong after them. */
-async function run(home: string): Promise<string[]> {
+/** Takes the steps of `seed`, and returns what is wrong after them. */
+async function run(home: string, seed: number): Promise<string[]> {
+	const chance = random(seed);
+	// Apart from the steps, as who asks for the next one of these depends on the machine.
+	const upTo = ((next) => (ms: number) => Math.round(next() * ms))(random(seed + RUNS));
 	const wrong: string[] = [];
 	const steps: string[] = [];
-	const check = (holds: boolean, what: string) => void (holds || wrong.push(`${what} after ${steps.join(", ")}`));
+	const check = (holds: boolean, what: string) => void (holds || wrong.push(`${what} with seed ${seed}, after ${steps.join(", ")}`));
 
 	let count = 0;
 	const model: FauxResponseStep = (request) => {
 		if (request.messages.at(-1)?.role === "toolResult") return fauxAssistantMessage("done");
 		const tools = [fauxToolCall("send", { to: `${count++}` }), fauxToolCall("work", {})];
-		return fauxAssistantMessage([tools, tools.slice(0, 1), tools.slice(1)][Math.floor(Math.random() * 3)]!, { stopReason: "toolUse" });
+		return fauxAssistantMessage([tools, tools.slice(0, 1), tools.slice(1)][upTo(2)]!, { stopReason: "toolUse" });
 	};
 	const work = defineTool({
 		name: "work",
@@ -52,17 +57,18 @@ async function run(home: string): Promise<string[]> {
 		parameters: { type: "object" },
 		execute: async (_args, _api, { abortSignal }) => {
 			append(home, "work", "started");
-			await stopping(abortSignal!, 80);
+			await aborted(abortSignal!);
+			await sleep(upTo(80));
 			return {};
 		},
 	});
-	const send = sendTool(home, { then: (signal) => Promise.race([sleep(Math.random() * 60), stopping(signal, 0)]) });
+	const send = sendTool(home, { then: async (signal) => void (await Promise.race([sleep(upTo(60)), aborted(signal)])) });
 	const reopen = () =>
 		open(home, Array(STEPS * 2).fill(model), [defineExtension({ name: "working", tasks: [Schedule], tools: [work, send] })], {
 			restoreSchedules: async (harness) => {
 				const missing = (await schedules(harness)).length === 0;
-				await sleep(Math.random() * 30);
-				if (missing) await (await harness.root(context)).commit((tx) => tx.createTask(Schedule, {}, { ownership: { kind: "conversation" }, background: true }), context);
+				await sleep(upTo(30));
+				if (missing) await (await harness.root(context)).commit((tx) => tx.createTask(Schedule, { slow: upTo(60) }, { ownership: { kind: "conversation" }, background: true }), context);
 			},
 		});
 
@@ -99,8 +105,8 @@ async function run(home: string): Promise<string[]> {
 	};
 	const often = ["submit", "submit", "submit", "submit", "freeze", "freeze", "freeze", "thaw", "thaw", "thaw", "approve", "approve", "approve", "restart"];
 	for (let step = 0; step < STEPS; step++) {
-		const name = often[Math.floor(Math.random() * often.length)]!;
-		const pause = Math.random() < 0.3 ? 0 : Math.round(Math.random() * 40);
+		const name = often[Math.floor(chance() * often.length)]!;
+		const pause = chance() < 0.3 ? 0 : Math.round(chance() * 40);
 		steps.push(`${name} ${pause}`);
 		await take[name]!();
 		if (pause > 0) await sleep(pause);
@@ -129,5 +135,5 @@ test("in any order, a freeze stops everything, a thaw restores each schedule onc
 	const home = temporary(t);
 	const homes = Array.from({ length: RUNS }, (_, number) => join(home, `${number}`));
 	for (const one of homes) mkdirSync(one);
-	assert.deepEqual((await Promise.all(homes.map(run))).flat(), []);
+	assert.deepEqual((await Promise.all(homes.map((one, number) => run(one, number + 1)))).flat(), []);
 });

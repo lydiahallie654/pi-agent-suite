@@ -1,5 +1,6 @@
-The word list in src/words.ts and the ageing of memories in src/recall.ts are from
-pi-memory-evolution 0.16.0 (https://github.com/btnalit/pi-memory-evolution), under this license:
+src/memory/, src/adapter/, src/injector/ and scripts/eval-profile/ are from pi-memory-evolution 0.16.0, commit aed6c8e
+(https://github.com/btnalit/pi-memory-evolution), and so are the word list in src/words.ts and the ageing of memories in
+src/recall.ts, under this license:
 
 MIT License
 

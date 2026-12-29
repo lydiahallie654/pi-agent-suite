@@ -316,6 +316,28 @@ test("of two rules the one the user said last stands, whatever a program repeats
 		s.say("third", 1, MESSAGE, "names it");
 		await s.dream();
 		assert.deepEqual(s.profile(), [RULE], `${program}, ${known}: said again by the user`);
+		s.say("fourth", 0.9, `From now on: ${CHANGED}.`, "new", { content: CHANGED });
+		await s.dream();
+		assert.deepEqual(s.profile(), [CHANGED], "back to one that had been replaced");
+		s.say("fourth", 0.8, MESSAGE, "new");
+		s.say("fourth", 0.7, `From now on: ${CHANGED}.`, "new", { content: CHANGED });
+		await s.dream();
+		assert.deepEqual(s.profile(), [CHANGED], "there and back between two dreams");
+	}
+});
+
+test("which was said last settles it only between two rules the user laid down", async (t) => {
+	for (const first of ["theirs", "the habit"] as const) {
+		const s = setup(t), habit = first === "theirs" ? RULE : CHANGED, own = habit === RULE ? CHANGED : RULE;
+		Object.assign(s.check, { isRule: true, over: "each other", habit });
+		// The one that is in was said later than the other.
+		const steps = [() => s.say("mine", first === "theirs" ? 5 : 12, `From now on: ${own}.`, "new", { content: own }),
+			() => { for (let i = 1; i <= 8; i++) s.say(`summed${i}`, 40 - 4 * i, `- ${habit} ${i}`, "new", { kind: "summary", content: `${habit} ${i}` }); }];
+		for (const step of first === "theirs" ? steps : steps.reverse()) {
+			step();
+			await s.dream();
+		}
+		assert.deepEqual(s.profile().sort(), [CHANGED, RULE].sort(), `${first} first`);
 	}
 });
 
@@ -570,6 +592,40 @@ test("in any order, a line the user turned down comes back only on what they typ
 			} else await dream();
 		}
 		await dream();
+		t.mock.timers.reset();
+	}
+});
+
+test("in any order, of two rules that rule each other out the one the user said last stands", async (t) => {
+	const STEPS = ["own", "own", "program", "program", "summary", "disown", "dream"] as const, rules = [RULE, CHANGED];
+	for (let seed = 1; seed <= 60; seed++) {
+		let state = seed * 7919;
+		const random = (n: number) => (state = (state * 48271) % 2147483647) % n, pick = <T>(all: readonly T[]): T => all[random(all.length)]!;
+		t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-01-01T09:00:00Z") });
+		const s = setup(t), log: string[] = [];
+		Object.assign(s.check, { isRule: true, over: "each other" });
+		const dream = async () => {
+			await s.dream();
+			assert.equal(await s.dream(), 0, `asked again with nothing said, seed ${seed}: ${log.join(" > ")}`);
+		};
+		let last = pick(rules);
+		s.say("s0", 0, `From now on: ${last}.`, "new", { content: last });
+		for (let i = 1; i <= 10; i++) {
+			const step = pick(STEPS), rule = pick(rules), message = `From now on: ${rule}.`;
+			t.mock.timers.tick(DAY * (1 + random(3)));
+			log.push(`${step} ${rule}`);
+			if (step === "own") {
+				s.say(`s${random(3)}`, 0, message, "new", { content: rule });
+				last = rule;
+			} else if (step === "program") s.say(`program${i}`, 0, message, "new", { content: rule, automated: true });
+			else if (step === "summary") s.say(`s${random(3)}`, 0, `- ${message}`, "new", { content: rule, kind: "summary" });
+			else if (step === "disown") {
+				s.say(`brief${i}`, 0, message, "new", { content: rule });
+				s.store.disownSessions([`brief${i}`]);
+			} else await dream();
+		}
+		await dream();
+		assert.deepEqual(s.profile(), [last], `seed ${seed}: ${log.join(" > ")}`);
 		t.mock.timers.reset();
 	}
 });

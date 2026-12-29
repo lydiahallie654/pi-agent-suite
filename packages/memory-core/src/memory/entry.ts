@@ -10,7 +10,7 @@ import { quotedIn } from "./quality.ts";
 import { hearings, messagesOf, sessionOfSource } from "./seen.ts";
 import { CJK, SMALL, halvesOf, saysNoTo } from "./halves.ts";
 import { appliesOf, GLOBAL, type Applies, type DayBook } from "./data-days.ts";
-import { enough, fold, follow, habitId, HABIT_KINDS, isCandidate, MAX_CHECK_FAILURES, sessionDays, stated, tidyCheck, turnedDownFrom, VOTES, wholly, type Check, type HabitState, type Pattern } from "./patterns.ts";
+import { enough, fold, follow, habitId, HABIT_KINDS, isCandidate, MAX_CHECK_FAILURES, saidAt, sessionDays, stated, tidyCheck, turnedDownFrom, VOTES, wholly, type Check, type HabitState, type Pattern } from "./patterns.ts";
 import { member, type Asked } from "./profile.ts";
 import { lineage, originalsOf, type Original } from "./originals.ts";
 
@@ -158,8 +158,8 @@ export function testimony(statement: string, sessions: ReadonlyMap<string, strin
 		silent: [...sessions.keys()].filter((s) => !best.has(s)) };
 }
 
-/** A line in the profile, as the check is shown it. */
-export interface EntryLine { key: string; statement: string; applies: Applies; last?: string }
+/** A line in the profile, as the check is shown it. `at`: when the person last said it in their own words, which the check is not shown. */
+export interface EntryLine { key: string; statement: string; applies: Applies; last?: string; at?: number }
 /** What was sent of one candidate. `silent`: its sessions with nothing to show for it. `unshown`: the person's own
  * records there was no room for: neither judged nor counted as heard, as with every other session left out. */
 interface Sent { asked: Asked; rows: Map<string, Testimony>; silent: string[]; unshown: string[] }
@@ -262,11 +262,11 @@ export function aboutLine(quote: string, message: string, statement: string): bo
 /** What the reply says of one candidate, checked. `states`: the sessions that say the whole line; `part`: those that say
  * the same thing, but not all of it. `says`: words of the person's found in their own message, in a
  * session that says the whole line, where they speak of it (`aboutLine`; `beside`: they do not). `earlier`: it named a
- * line to replace that was said after all of its records. `over`: the person's own statements asked about beside it, by
+ * line to replace that was said after all of its records; `back`: said by the person, after they said this. `over`: the person's own statements asked about beside it, by
  * label, that it says it takes the place of.
  * `turned`: its wording, another line (`departs`), so nothing else it says is about this one, and no session said it.
  */
-export interface Verdict { statement: string; states: Set<string>; part: Set<string>; says?: { session: string; text: string }; same?: string; instance?: string; replaces: string[]; over?: string[]; earlier?: true; unfound?: true; beside?: true; turned?: string }
+export interface Verdict { statement: string; states: Set<string>; part: Set<string>; says?: { session: string; text: string }; same?: string; instance?: string; replaces: string[]; over?: string[]; earlier?: true; back?: true; unfound?: true; beside?: true; turned?: string }
 /** The reply, candidate by candidate: a verdict, or why there is none, by the candidate's label. Throws when it is
  * no answer at all. */
 export function judgeEntries(text: string, call: EntryInput): Map<string, Verdict | string> {
@@ -314,7 +314,9 @@ function judge(v: Record<string, unknown> | undefined, asked: Asked, rows: Map<s
 	const listed = (Array.isArray(v.replaces) ? v.replaces : [v.replaces]).filter((x): x is string => typeof x === "string"), named = listed.filter((x) => call.entries.has(x));
 	// A line said again after everything that says the new one was not given up for it, whatever the reply reads.
 	const latest = [...rows.values()].filter((r) => states.has(r.session)).map((r) => r.day).sort().at(-1);
-	const replaces = named.filter((x) => latest !== undefined && latest >= (call.entries.get(x)!.last ?? ""));
+	// Between two statements of the person's own it goes by when they said each, as they may change their mind twice in a day.
+	const since = (x: string) => { const { at, last = "" } = call.entries.get(x)!; return at !== undefined && byVote(asked) ? at > asked.count.basisAt : latest === undefined || last > latest; };
+	const replaces = named.filter((x) => !since(x)), back = named.some((x) => since(x) && call.entries.get(x)!.at !== undefined && byVote(asked));
 	const quote = typeof v.says === "string" && v.says.trim() ? v.says.trim() : undefined;
 	const found = quote ? [...rows.values()].filter((r) => r.message && states.has(r.session) && quotedIn(quote, [r.message])) : [];
 	const from = found.find((r) => aboutLine(quote!, r.message!, statement));
@@ -322,7 +324,7 @@ function judge(v: Record<string, unknown> | undefined, asked: Asked, rows: Map<s
 	if (quote && !from && byVote(asked)) return found.length ? BESIDE : UNFOUND;
 	const over = !from || !byVote(asked) ? [] : listed.filter((x) => { const other = call.candidates.get(x)?.asked; return other && byVote(other) && overlap(other.count.applies, asked.count.applies); });
 	return { statement, states, part, ...(from ? { says: { session: from.session, text: quote! } } : {}), ...(same ? { same } : {}), ...(instance ? { instance } : {}),
-		replaces: [...new Set(replaces)], ...(over.length ? { over } : {}), ...(replaces.length < named.length ? { earlier: true as const } : {}), ...(quote && !from ? { [found.length ? "beside" : "unfound"]: true as const } : {}) };
+		replaces: [...new Set(replaces)], ...(over.length ? { over } : {}), ...(replaces.length < named.length ? { earlier: true as const } : {}), ...(back ? { back: true as const } : {}), ...(quote && !from ? { [found.length ? "beside" : "unfound"]: true as const } : {}) };
 }
 
 /** The list of patterns and what it is counted by, as the run read them. */
@@ -374,7 +376,8 @@ export function entryCall(store: Read, asked: readonly Asked[], c: Counting, asi
 		// One an earlier call of this run settled comes in once the run plans again: what says the same is told so already.
 		const settled = !p.state && p.check?.says && isCandidate(p, c.byId) ? { statement: p.statement, applies: appliesOf(standingOf(p, c).map((r) => r.scope)) } : undefined;
 		const line = entry ?? settled, last = line && [...daysOf(p, c, true).values()].sort().at(-1);
-		return line ? [{ key: p.key, ...line, ...(last ? { last } : {}) }] : [];
+		const at = Math.max(...standingOf(p, c).filter(stated).map((r) => saidAt(r, c.notOwn)));
+		return line ? [{ key: p.key, ...line, ...(last ? { last } : {}), ...(Number.isFinite(at) ? { at } : {}) }] : [];
 	});
 	const call = entryInput(evidence, lines);
 	return call.candidates.size ? { ...call, quoted } : undefined;
@@ -434,6 +437,8 @@ export function settleEntries(call: EntryInput, verdicts: ReadonlyMap<string, Ve
 		if (!call.candidates.get(label)!.asked.pattern.check?.asks?.over?.includes(keyOf(older))) continue;
 		if (at(label) > at(older)) gone.add(older); else s.aside(HELD.earlier);
 	}
+	// So with a line that has come in, and that they went back to since they said this one.
+	for (const [label, v] of verdicts) if (typeof v === "object" && !unsettled.has(label) && v.back) { gone.add(label); s.aside(HELD.earlier); }
 	for (const label of gone) { const { pattern, count } = call.candidates.get(label)!.asked; pattern.check = { heard: [...count.heard] }; }
 	/** What an earlier candidate turned out to be, for one that says the same. */
 	const became = new Map<string, { into: Pattern } | { under: string }>();

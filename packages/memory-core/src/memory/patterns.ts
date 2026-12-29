@@ -534,24 +534,28 @@ export function splitReplaced(state: HabitState, byId: ReadonlyMap<string, Durab
  * One that has not come in is always what its record is: when that one is gone or reads otherwise, it goes too, and is
  * made anew of what stands. None is made of a record an entry already speaks for, said outright or read by the check;
  * nor of one said, or made by their correction, before the person turned down the line it was cited for, or a line it
- * says too (`sayingIt`); nor of one that a line rested on when another took its place. */
+ * says too (`sayingIt`); nor of one that a line rested on when another took its place, until they say it again. */
 export function carryStated(state: HabitState, records: readonly DurableMemory[], byId: ReadonlyMap<string, DurableMemory>, notOwn: ReadonlySet<string>, book: DayBook): void {
 	const open = new Map(records.filter((m) => stated(m) && m.content.length <= MAX_CLAIM_CHARS).map((m) => [m.id, m]));
 	const off = state.patterns.filter((q) => q.state === "dismissed"), saying = off.length ? sayingIt([...open.values()]) : () => [], since = new Map<string, string>();
-	for (const q of off) {
-		const from = turnedDownFrom(q);
-		for (const m of [...q.cites.map((id) => open.get(id)), ...saying(q.statement)]) {
-			if (!m || ownerOf(m.scope) !== q.owner) continue;
-			if (!(from && saidAt(m, notOwn) >= Date.parse(from) && saidSince(m, saidIn(m, notOwn), from, book))) open.delete(m.id);
-			else if (from > (since.get(m.id) ?? "")) since.set(m.id, from);
-		}
+	const only = (m: DurableMemory | undefined, from: string | undefined): void => {
+		if (!m) return;
+		if (!(from && saidAt(m, notOwn) >= Date.parse(from) && saidSince(m, saidIn(m, notOwn), from, book))) open.delete(m.id);
+		else if (from > (since.get(m.id) ?? "")) since.set(m.id, from);
+	};
+	for (const q of off) for (const m of [...q.cites.map((id) => open.get(id)), ...saying(q.statement)]) if (m && ownerOf(m.scope) === q.owner) only(m, turnedDownFrom(q));
+	for (const m of byId.values()) {
+		const newer = m.habit && m.supersededBy ? byId.get(m.supersededBy)?.habit : undefined;
+		if (!newer) continue;
+		// Since they last said the newer one, where they said it: what they typed before the dream may be learned after it.
+		const at = Math.max(...newer.cites.map((id) => byId.get(id)).filter((r) => !!r && stated(r)).map((r) => saidAt(r!, notOwn)));
+		for (const id of m.habit!.cites) only(open.get(id), Number.isFinite(at) ? new Date(at).toISOString() : m.updatedAt);
 	}
-	for (const m of byId.values()) if (m.habit && m.supersededBy && byId.get(m.supersededBy)?.habit) for (const id of m.habit.cites) open.delete(id);
 	state.patterns = state.patterns.filter((p) => !isCandidate(p, byId) || (p.cites.every((id) => open.has(id)) && p.cites.some((id) => open.get(id)!.content === p.statement)));
 	const spoken = new Set(state.patterns.flatMap((p) => isCandidate(p, byId) || (inProfile(p, byId) && byId.get(habitId(p.owner, p.key))!.profile!.basis === "explicit") ? p.cites
 		: inProfile(p, byId) ? p.cites.filter((id) => p.check?.heard?.includes(id)) : []));
 	for (const m of open.values()) if (!spoken.has(m.id)) state.patterns.push({ key: newKey(), owner: ownerOf(m.scope), own: true, statement: m.content, cites: [m.id] });
-	// What they said before they turned a line down does not lay it down again, also where the pattern is a new one.
+	// What they said before the line went does not lay it down again, also where the pattern is a new one.
 	for (const p of state.patterns) if (isCandidate(p, byId)) {
 		const from = p.cites.map((id) => since.get(id) ?? "").sort().at(-1);
 		if (from) p.dismissedAt = from;
@@ -636,7 +640,7 @@ function saidIn(m: DurableMemory, notOwn: ReadonlySet<string>): SeenPair[] {
 /** The person's own messages that said a record, in a session that is still theirs. */
 export const typedIn = (m: DurableMemory, notOwn: ReadonlySet<string>): readonly SaidIn[] => messagesOf(m).filter(([id]) => ownSession(sessionOfSource(id) ?? "", notOwn));
 /** When they last said it, or corrected it to this. Not `evidence.at`: a program that says it since moves that. */
-const saidAt = (m: DurableMemory, notOwn: ReadonlySet<string>): number =>
+export const saidAt = (m: DurableMemory, notOwn: ReadonlySet<string>): number =>
 	Math.max(...typedIn(m, notOwn).map(([, at]) => Date.parse(at)), ...m.evidence!.basis === "manual_correction" ? [Date.parse(m.evidence!.at)] : []);
 /** Whether the person said a record of their own words again since `from`, when they turned something down; `pairs`, the
  * sessions counted. A statement goes by the time of their own messages, as a summary that repeats it later is not them

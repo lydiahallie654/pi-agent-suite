@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { closeSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, openSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineExtension, defineTool, hook, ToolTask } from "@earendil-works/pi-durable";
@@ -85,7 +85,9 @@ test("the vault's own key is redacted too, wherever it comes from", (t) => {
 	delete process.env.SUITE_VAULT_KEY;
 	const vault = new Vault(directory);
 	vault.set("smtp", SECRET);
-	assert.equal(vault.redact(readFileSync(join(directory, "master.key"), "utf8")), "[vault key]");
+	const key = readFileSync(join(directory, "master.key"), "utf8");
+	writeFileSync(join(directory, "master.key"), `${key}\n`); // as `openssl rand -base64 32` leaves it
+	assert.equal(vault.redact(`<${key}>`), "<[vault key]>");
 });
 
 for (const [what, spoil] of [
@@ -103,6 +105,13 @@ for (const [what, spoil] of [
 		assert.throws(() => vault.set("token", "s3cret"));
 		assert.deepEqual(readFileSync(join(directory, "secrets.enc")), before);
 	});
+
+test("a vault that is there but cannot be read is not taken for an empty one", (t) => {
+	const directory = temporary(t);
+	const vault = new Vault(directory);
+	symlinkSync("secrets.enc", join(directory, "secrets.enc")); // a loop: root, which can run the tests, may read every other file
+	for (const use of [() => new Vault(directory), () => vault.redact("text"), () => vault.set("smtp", SECRET)]) assert.throws(use, { code: "ELOOP" });
+});
 
 test("redacting replaces every secret, wherever it is, and nothing else", (t) => {
 	const vault = new Vault(temporary(t));

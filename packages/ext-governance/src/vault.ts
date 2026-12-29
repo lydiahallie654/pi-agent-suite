@@ -1,6 +1,6 @@
 // Credentials, encrypted on disk. The model only ever sees their handles.
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const HANDLE = "vault://";
@@ -60,11 +60,11 @@ export class Vault {
 
 	/** Empty while there is none. */
 	#key(): string {
-		return process.env.SUITE_VAULT_KEY || (existsSync(this.#keyFile) ? readFileSync(this.#keyFile, "utf8") : "");
+		return process.env.SUITE_VAULT_KEY || (existsSync(this.#keyFile) ? readFileSync(this.#keyFile, "utf8").trim() : "");
 	}
 
 	#read(): Map<string, string> {
-		if (!existsSync(this.#file)) return new Map();
+		if (!statSync(this.#file, { throwIfNoEntry: false })) return new Map();
 		const bytes = readFileSync(this.#file);
 		try {
 			const decipher = createDecipheriv("aes-256-gcm", Buffer.from(this.#key(), "base64"), bytes.subarray(0, 12)).setAuthTag(bytes.subarray(12, 28));

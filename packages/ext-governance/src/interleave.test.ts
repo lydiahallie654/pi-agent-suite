@@ -10,7 +10,8 @@ import type { Harness } from "@earendil-works/pi-durable";
 import { temporary, test } from "./test-case.ts";
 import { append, context, lines, open, sendTool } from "./test-harness.ts";
 
-const RUNS = 16;
+/** Chosen so that several of them go wrong when a guard is taken out of a freeze or a thaw: few seeds meet the rare overlaps. */
+const SEEDS = [3, 11, 12, 29, 38, 43, 59, 63, 78, 102, 117, 131, 148, 156, 166, 174];
 const STEPS = 12;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -40,7 +41,7 @@ const schedules = async (harness: Harness) => (await harness.inspect(context)).t
 async function run(home: string, seed: number): Promise<string[]> {
 	const chance = random(seed);
 	// Apart from the steps, as who asks for the next one of these depends on the machine.
-	const upTo = ((next) => (ms: number) => Math.round(next() * ms))(random(seed + RUNS));
+	const upTo = ((next) => (ms: number) => Math.round(next() * ms))(random(seed + 1000));
 	const wrong: string[] = [];
 	const steps: string[] = [];
 	const check = (holds: boolean, what: string) => void (holds || wrong.push(`${what} with seed ${seed}, after ${steps.join(", ")}`));
@@ -133,7 +134,12 @@ async function run(home: string, seed: number): Promise<string[]> {
 
 test("in any order, a freeze stops everything, a thaw restores each schedule once, and an approved message is sent at most once", async (t) => {
 	const home = temporary(t);
-	const homes = Array.from({ length: RUNS }, (_, number) => join(home, `${number}`));
-	for (const one of homes) mkdirSync(one);
-	assert.deepEqual((await Promise.all(homes.map((one, number) => run(one, number + 1)))).flat(), []);
+	const wrong = await Promise.all(
+		SEEDS.map((seed) => {
+			const own = join(home, `${seed}`);
+			mkdirSync(own);
+			return run(own, seed);
+		}),
+	);
+	assert.deepEqual(wrong.flat(), []);
 });

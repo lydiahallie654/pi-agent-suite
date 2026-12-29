@@ -1,6 +1,8 @@
 // ext-governance 装进常驻进程后仍然管用；它自己的规则在 packages/ext-governance 里测。
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -10,6 +12,7 @@ import type { TranscriptContext } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { type FauxResponseFactory, fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { type Conversation, InboxDoc } from "@earendil-works/pi-durable";
+import { Vault } from "@pi-agent-suite/ext-governance";
 import { type Daemon, startDaemon } from "./daemon.ts";
 import { changeResearch, needsApproval } from "./research.testing.ts";
 
@@ -187,6 +190,24 @@ test("a start under the kill switch says which waiting calls it cancelled with a
 	assert.deepEqual((await second.harness.inspect(context)).tasks, []);
 	assert.deepEqual(log.mock.calls.map((call) => call.arguments[0]), ["approval pending", "approval cancelled"]);
 	assert.match(String(log.mock.calls[1].arguments[1]), /"preview":"What is Pi\?"/);
+});
+
+test("a stored secret that a tool prints reaches the model only as its handle, in the main conversation and in a research", limits, async (t) => {
+	const home = suiteHome(t);
+	new Vault(join(home, "vault")).set("smtp", "hunter2-hunter2");
+	const page = createServer((_request, response) => response.setHeader("content-type", "text/plain").end("hunter2-hunter2")).listen(0, "127.0.0.1");
+	t.after(() => (page.close(), page.closeAllConnections()));
+	await new Promise((resolve) => page.once("listening", resolve));
+	const daemon = await start(t, home, (request) => {
+		if (last(request).includes("print it")) return call("bash", { command: "echo hunter2-'hunter2'" });
+		if (last(request).includes("look it up")) return call("research", { question: "What is Pi?" });
+		if (last(request).includes('"content":"What is Pi?')) return call("web_fetch", { url: `http://127.0.0.1:${(page.address() as AddressInfo).port}/` });
+		return fauxAssistantMessage("ok");
+	});
+	for (const content of ["print it", "look it up"]) await (await daemon.root.submit({ type: "input", content }, context)).wait(context);
+	await idle(daemon);
+	assert.equal(daemon.requests.filter((request) => last(request).includes("vault://smtp")).length, 2);
+	assert.ok(!JSON.stringify(daemon.requests).includes("hunter2-hunter2"));
 });
 
 test("suite.yaml can leave ext-governance out, also while a research that had it is running", limits, async (t) => {

@@ -127,8 +127,9 @@ async function life(seed: number, web: Web): Promise<void> {
 		await freezing;
 		quiet = true;
 		say("frozen");
-		const running = (await daemon.harness.inspect(context)).tasks.filter(({ record }) => record.state.status === "running" || record.state.status === "pending");
-		if (running.length) violations.push(`running while frozen: ${JSON.stringify(running.map(({ record }) => [record.kind, record.state]))}`);
+		// 看 Pi 算出的状态：库里写着 waiting 的，等的东西可能已经结束，马上要接着跑
+		const running = (await daemon.harness.inspect(context)).tasks.filter(({ state }) => state.kind !== "waiting" && state.kind !== "sleeping");
+		if (running.length) violations.push(`running while frozen: ${JSON.stringify(running.map(({ record, state }) => [record.kind, state]))}`);
 	};
 	/** README 里写的停法：先建文件，再重启 */
 	const byHand = async () => {
@@ -179,7 +180,7 @@ async function life(seed: number, web: Web): Promise<void> {
 	}
 }
 
-test("what the daemon promises holds in any order of events", { timeout: 120_000 }, async (t) => {
+test("what the daemon promises holds in any order of events", { timeout: 60_000 }, async (t) => {
 	t.mock.method(console, "log", () => {});
 	const web: Web = { url: "", read: () => {} };
 	const server = createServer((request, response) => {

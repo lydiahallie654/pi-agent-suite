@@ -7,10 +7,12 @@
 ```yaml
 model: { provider: anthropic, modelId: claude-opus-5-6 }
 # search: tavily   # 不写就没有搜索工具，只能读网页；要配 TAVILY_API_KEY
-# extensions: []   # 不写就全装；写了就只装列出的，现在有 ext-governance（审批与急停）
+# extensions: []   # 不写就全装；写了就只装列出的，现在有 ext-governance（审批、急停与凭据）
 ```
 
 模型的 API key 走各 Provider 自己的环境变量，和 `TAVILY_API_KEY` 一起写在 `~/.pi-agent-suite/env`（一行一个 `NAME=value`，权限 `0600`）。
+
+工具要用的凭据从标准输入存进加密的凭据仓，模型只看得到 `vault://名字`：`node packages/ext-governance/src/vault.cli.ts ~/.pi-agent-suite <名字>`。密钥是自动生成的 `~/.pi-agent-suite/vault/master.key`。不要在 `env` 里设 `SUITE_VAULT_KEY`：命令行读不到它，会另建一把密钥，常驻进程就启动不了。
 
 用 systemd 用户服务常驻。`agent-daemon.service` 假设仓库在 `~/pi-agent-suite`、node 在 `/usr/bin/node`，不同就改 `ExecStart`：
 

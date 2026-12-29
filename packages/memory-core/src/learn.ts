@@ -1,7 +1,7 @@
 import type { Usage } from "@earendil-works/pi-ai";
 import { ask, listIn, UnreadableReply, type MemoryHost } from "./host.ts";
 import type { Memory, MemoryKind, MemoryStore, Message, NewMemory } from "./store.ts";
-import { day, ends, subjects } from "./words.ts";
+import { day, ends, subjects, telling } from "./words.ts";
 
 const BATCH_BYTES = 24_000;
 const BATCH_MESSAGES = 8;
@@ -67,6 +67,8 @@ export async function learn(store: MemoryStore, host: MemoryHost, signal: AbortS
 		const shown = [...records.values()].map(({ id, kind, content }) => ({ id, kind, content }));
 		const answer = await ask(host, PROMPT, JSON.stringify({ earlier, messages, records: shown }), signal);
 		if (!answer) break;
+		// A Dream, or undoing one, has taken one of them away meanwhile: ask again about what there is now.
+		if (![...records.keys()].every((id) => store.inUse(id))) continue;
 		let items;
 		try {
 			items = listIn(answer.text, "memories");
@@ -94,18 +96,20 @@ function apply(store: MemoryStore, item: Record<string, unknown>, said: Readonly
 	const { message, quote, same } = item;
 	if (typeof message !== "number" || typeof quote !== "string" || !quotes(said.get(message), quote)) return "dropped";
 	const evidence = { message, quote };
-	const inUse = (id: number) => !store.memory(id)!.retiredAt;
 	if (same !== undefined && same !== null) {
-		if (!records.has(same as number) || !inUse(same as number)) return "dropped";
+		if (!records.has(same as number) || !store.inUse(same as number)) return "dropped";
 		store.addEvidence(same as number, evidence);
 		return "confirmed";
 	}
 	const memory = asMemory(item);
 	if (!memory) return "dropped";
-	const id = store.add({ ...memory, evidence: [evidence] });
-	// Two items may each correct a part of one record: the first retires it.
 	const replaces = [item.replaces].flat().filter((old): old is number => records.has(old as number));
-	for (const old of replaces) if (inUse(old)) store.retire(old, id);
+	// Nothing but its terms brings a memory back, so one that came without any that tell its topic goes by what it says too.
+	const terms = memory.terms.some(telling) ? memory.terms : [...memory.terms, ...subjects(memory.content).filter(telling)];
+	// A correction comes back for all that brings back what it corrects, a Dream having changed that meanwhile or not.
+	const id = store.add({ ...memory, terms: [...new Set([...terms, ...replaces.flatMap((old) => store.memory(old)!.terms)])], evidence: [evidence] });
+	// Two items may each correct a part of one record: the first retires it.
+	for (const old of replaces) if (store.inUse(old)) store.retire(old, id);
 	return replaces.length ? "replaced" : "added";
 }
 
@@ -118,7 +122,7 @@ function quotes(text: string | undefined, quote: string): boolean {
 const KINDS: readonly unknown[] = ["preference", "fact", "state"] satisfies MemoryKind[];
 
 /** The kind, content and terms a reply gives a memory, or undefined when they are not usable. */
-function asMemory({ kind, content, terms }: Record<string, unknown>): Omit<NewMemory, "evidence"> | undefined {
+export function asMemory({ kind, content, terms }: Record<string, unknown>): Omit<NewMemory, "evidence"> | undefined {
 	if (!KINDS.includes(kind) || typeof content !== "string" || !content.trim()) return undefined;
 	return { kind: kind as MemoryKind, content: content.trim(), terms: Array.isArray(terms) ? terms.filter((term) => typeof term === "string") : [] };
 }

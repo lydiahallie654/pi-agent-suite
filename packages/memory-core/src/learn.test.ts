@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { Api, Model, Usage } from "@earendil-works/pi-ai";
-import { learn, MemoryStore, ModelFailure, UnreadableReply, type MemoryHost } from "./index.ts";
+import { learn, MemoryStore, ModelFailure, recall, UnreadableReply, type MemoryHost } from "./index.ts";
 
 const usage: Usage = { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 const never = new AbortController().signal;
@@ -32,6 +32,7 @@ function host(reply: (input: Input, model: string) => unknown, models = ["first"
 		allow,
 		complete: async (model, _prompt, input) => {
 			asked.push(model.id);
+			assert.ok(asked.length < 50, "asks without end");
 			const answer = reply(JSON.parse(input), model.id);
 			return { text: typeof answer === "string" ? answer : JSON.stringify({ memories: answer }), usage };
 		},
@@ -73,6 +74,93 @@ test("a correction replaces what it corrects, though it shares no word with it",
 		assert.deepEqual(input.earlier.map((message) => message.id), [first, second]);
 		return [];
 	}), never);
+});
+
+/** The requests, one a line, that bring back a memory with this content. */
+const found = (store: MemoryStore, content: string, requests: string) => requests.split("\n").filter((request) => recall(store, request).some((memory) => memory.content === content)).join("\n");
+/** None that a request can name. */
+const UNUSABLE = [undefined, null, "deploy", {}, [], [""], [5433], ["的", "问题", "how to", "我用"], ["有问题", "相关信息"]];
+
+test("what is learned is recalled by what it says when the reply gives it no terms to go by", async (t) => {
+	for (const terms of UNUSABLE)
+		for (const [content, asked, others] of [
+			["不要把周报发给 Hermes 小组", "周报写好了\nask Hermes", "写短点，不要太长\n这个问题怎么解决\n写一首关于秋天的诗"],
+			["我儿子叫一一", "给一一买什么礼物", "一下就好\n再来一个"],
+			["The cat is called 可可", "可可该打疫苗了", "可不可以快一点"],
+		] as const) {
+			const store = empty(t);
+			const [message] = say(store, "s1", content);
+			await learn(store, host(() => [{ message, quote: content, kind: "preference", content, terms }]), never);
+			assert.deepEqual([found(store, content, asked), found(store, content, others)], [asked, ""], JSON.stringify(terms));
+		}
+});
+
+test("one term that tells the topic is enough to go by it alone", async (t) => {
+	const store = empty(t);
+	const content = "不要在周五晚上部署";
+	const [message] = say(store, "s1", content);
+	await learn(store, host(() => [{ message, quote: content, kind: "preference", content, terms: ["部署", "不要"] }]), never);
+	assert.equal(found(store, content, "部署一下\n晚上吃什么\n周五去爬山"), "部署一下");
+});
+
+test("no term the reply gives is lost, even one made of everyday words alone", async (t) => {
+	for (const [content, terms, asked] of [
+		["周会开始时间是 10 点", ["周会", "开始时间"], "开始时间是几点\n周会改了吗"],
+		["周会开始时间是 10 点", ["开始时间"], "开始时间是几点\n周会改了吗"],
+		["机票一律在去哪儿订", ["机票", "去哪儿"], "去哪儿的订单怎么退"],
+		["奶茶只喝一点点的", ["奶茶", "一点点"], "附近有一点点吗"],
+		["不要把周报发给 Hermes 小组", ["不要"], "周报写好了\nask Hermes"],
+	] as const) {
+		const store = empty(t);
+		const learnt = async (content: string, terms: unknown) => {
+			const [message] = say(store, "s1", content);
+			await learn(store, host(({ records }) => [{ message, quote: content, kind: "fact", content, terms, replaces: records.map(({ id }) => id) }]), never);
+			assert.equal(found(store, content, asked), asked, `${content}: ${terms}`);
+		};
+		await learnt(content, terms);
+		// Nor when it is corrected.
+		await learnt(`${content}，不对`, ["更正"]);
+	}
+});
+
+test("a correction is recalled by its own terms, or what it says, and by all that brought back what it corrects", async (t) => {
+	const learnt = async (store: MemoryStore, text: string, items: Record<string, unknown>[]) => {
+		const [message] = say(store, "s1", text);
+		await learn(store, host(({ records }) => items.map(({ corrects = [], ...item }) => ({ message, quote: item.content, kind: "preference", ...item, replaces: (corrects as string[]).map((old) => records.find(({ content }) => content === old)!.id) }))), never);
+	};
+	for (const terms of [...UNUSABLE, ["容器"]]) {
+		const own = Array.isArray(terms) && terms[0] === "容器" ? "容器起不来" : "podman 起不来";
+		// One that corrects two.
+		const store = empty(t);
+		await learnt(store, "发布一律用 Docker，装包用 yarn", [{ content: "发布一律用 Docker", terms: ["部署", "deploy"] }, { content: "装包用 yarn", terms: ["npm"] }]);
+		await learnt(store, "不对，都用 podman", [{ content: "都用 podman", terms, corrects: ["发布一律用 Docker", "装包用 yarn"] }]);
+		const requests = `${own}\n部署一下\ndeploy the site\nnpm 报错了`;
+		assert.equal(found(store, "都用 podman", requests), requests, JSON.stringify(terms));
+		assert.equal(found(store, "都用 podman", "写一首关于秋天的诗"), "");
+		// Two that each correct a part of one, which itself corrected another.
+		await learnt(store, "算了，nerdctl，还有 pnpm", [{ content: "nerdctl", corrects: ["都用 podman"] }, { content: "pnpm", corrects: ["都用 podman"] }]);
+		for (const content of ["nerdctl", "pnpm"]) assert.equal(found(store, content, `${content} 起不来\n${requests.slice(own.length + 1)}`), `${content} 起不来\n${requests.slice(own.length + 1)}`, JSON.stringify(terms));
+	}
+});
+
+test("a correction goes by the terms of what it corrects as they are when the answer comes, not as they were asked about", async (t) => {
+	for (const undone of [false, true]) {
+		const store = empty(t);
+		const [one, two] = say(store, "s0", "发布走 Docker 容器", "容器一律 podman");
+		const add = (message: number, content: string, terms: string[]) => store.add({ kind: "fact", content, terms, evidence: [{ message, quote: content }] });
+		const ids = [add(one!, "发布走 Docker 容器", ["上线"]), add(two!, "容器一律 podman", ["podman"])] as const;
+		store.learned([one!, two!]);
+		const dream = store.startDream();
+		if (undone) store.retire(...ids, Date.now(), dream);
+		const [message] = say(store, "s1", "podman 换成 nerdctl");
+		await learn(store, host(() => {
+			// While the model thinks, a Dream lets it stand for the other one, or is undone.
+			if (undone) store.undoDream(dream);
+			else store.retire(...ids, Date.now(), dream);
+			return [{ message, quote: "podman 换成 nerdctl", kind: "fact", content: "容器一律 nerdctl", terms: ["nerdctl"], replaces: [ids[1]] }];
+		}), never);
+		assert.equal(found(store, "容器一律 nerdctl", "准备上线\npodman 起不来"), undone ? "podman 起不来" : "准备上线\npodman 起不来");
+	}
 });
 
 test("the same thing said in another session is one memory with both as evidence", async (t) => {

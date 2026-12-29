@@ -6,8 +6,8 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { FauxResponseStep } from "@earendil-works/pi-ai/providers/faux";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
-import { createRegistry, Harness } from "@earendil-works/pi-durable";
-import type { Extension } from "@earendil-works/pi-durable";
+import { createRegistry, defineTask, Harness, SubmissionSettled } from "@earendil-works/pi-durable";
+import type { ConversationId, Extension, TaskId } from "@earendil-works/pi-durable";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { createGovernance, externalTool } from "./index.ts";
@@ -64,6 +64,22 @@ export const sendTool = (home: string, { then = async () => {}, callers = ["mode
 			return { output: [{ type: "text", text: `sent to ${to}` }] };
 		},
 	});
+
+/** Delegated work: tells `to` when the conversation that it waits for has ended. `next` waits for that one. */
+export const Reporter = defineTask<{ to: ConversationId; next?: TaskId }, { phase: "wait" } | { phase: "report" }, null>({
+	name: "test.reporter",
+	version: 1,
+	initial: () => ({ phase: "wait" }),
+	phases: {
+		wait: (_task, runtime, ctx) => runtime.commit(() => ({ status: "sleeping", signals: [SubmissionSettled.key("ended")], checkpoint: { phase: "report" } }), ctx),
+		report: async (task, runtime, ctx) => {
+			const { to, next } = task.input;
+			await (await runtime.conversation(to, ctx))!.submit({ type: "input", content: "it ended", requestId: `report:${task.id}`, ...(next && { notify: { taskId: next, key: "ended" } }) }, ctx);
+			await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), ctx);
+		},
+	},
+	abort: (_task, runtime, ctx) => runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), ctx),
+});
 
 export const append = (home: string, file: string, line: string): void => appendFileSync(join(home, file), `${line}\n`);
 export const lines = (home: string, file: string): string[] => (existsSync(join(home, file)) ? readFileSync(join(home, file), "utf8").trimEnd().split("\n") : []);

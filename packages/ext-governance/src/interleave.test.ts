@@ -1,4 +1,4 @@
-// Freezes, thaws, approvals and restarts in random order. They overlap in more ways than anyone can list, and what a
+// Freezes, thaws, approvals, aborts and restarts in random order. They overlap in more ways than anyone can list, and what a
 // listed test misses here is a message sent twice or work that runs on while frozen.
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -7,11 +7,12 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/provid
 import type { FauxResponseStep } from "@earendil-works/pi-ai/providers/faux";
 import { defineExtension, defineTask, defineTool } from "@earendil-works/pi-durable";
 import type { Harness } from "@earendil-works/pi-durable";
+import type { ApprovalRequest } from "./index.ts";
 import { temporary, test } from "./test-case.ts";
-import { context, lines, open, sendTool } from "./test-harness.ts";
+import { context, lines, open, Reporter, sendTool } from "./test-harness.ts";
 
 /** Chosen so that several of them go wrong when a guard is taken out of a freeze or a thaw: few seeds meet the rare overlaps. */
-const SEEDS = [11, 16, 27, 28, 35, 38, 41, 115, 128, 148, 187, 198, 256, 323, 326, 331];
+const SEEDS = [7, 8, 27, 33, 50, 73, 100, 199, 228, 328, 336, 443, 1203, 2223, 2424, 3493, 3533];
 const STEPS = 12;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -41,13 +42,22 @@ const schedules = async (harness: Harness) => (await harness.inspect(context)).t
 async function run(home: string, seed: number): Promise<string[]> {
 	const chance = random(seed);
 	// Apart from the steps, as who asks for the next one of these depends on the machine.
-	const upTo = ((next) => (ms: number) => Math.round(next() * ms))(random(seed + 1000));
+	const next = random(seed + 1000);
+	const upTo = (ms: number) => Math.round(next() * ms);
 	const wrong: string[] = [];
 	const steps: string[] = [];
 	const check = (holds: boolean, what: string) => void (holds || wrong.push(`${what} with seed ${seed}, after ${steps.join(", ")}`));
 
+	/** What the user was shown, and what became of it. */
+	const shown: ApprovalRequest[] = [];
+	const answered: string[] = [];
+	const approved: string[] = [];
+	const cancelled: string[] = [];
+	const excused: string[] = [];
+
 	/** From the end of a freeze to the next thaw or restart. */
 	let still = false;
+	let freezing = 0;
 	let thaws = 0;
 	const stir = () => {
 		still = false;
@@ -57,8 +67,11 @@ async function run(home: string, seed: number): Promise<string[]> {
 	const model: FauxResponseStep = (request) => {
 		check(!still, "the model asked while frozen");
 		if (request.messages.at(-1)?.role === "toolResult") return fauxAssistantMessage("done");
-		const tools = [fauxToolCall("send", { to: `${count++}` }), fauxToolCall("work", {})];
-		return fauxAssistantMessage([tools, tools.slice(0, 1), tools.slice(1)][upTo(2)]!, { stopReason: "toolUse" });
+		const to = `${count++}`;
+		const work = fauxToolCall("work", {});
+		const send = fauxToolCall("send", { to });
+		const script = fauxToolCall("codemode", { code: `await tools.send({ to: "${to}" });` });
+		return fauxAssistantMessage([[send, work], [send], [work], [script], [script, work]][Math.floor(next() * 5)]!, { stopReason: "toolUse" });
 	};
 	const work = defineTool({
 		name: "work",
@@ -73,7 +86,12 @@ async function run(home: string, seed: number): Promise<string[]> {
 	});
 	const send = sendTool(home, { then: async (signal) => void (await Promise.race([sleep(upTo(60)), aborted(signal)])) });
 	const reopen = () =>
-		open(home, Array(STEPS * 2).fill(model), [defineExtension({ name: "working", tasks: [Schedule], tools: [work, send] })], {
+		open(home, Array(STEPS * 2).fill(model), [defineExtension({ name: "working", tasks: [Schedule, Reporter], tools: [work, send] })], {
+			notify: async (request) => {
+				shown.push(request);
+				await sleep(next() < 0.5 ? 0 : upTo(200));
+				return next() < 0.8;
+			},
 			restoreSchedules: async (harness) => {
 				const missing = (await schedules(harness)).length === 0;
 				await sleep(upTo(30));
@@ -81,8 +99,6 @@ async function run(home: string, seed: number): Promise<string[]> {
 			},
 		});
 
-	const cancelled: string[] = [];
-	const approved: string[] = [];
 	let going: Promise<unknown>[] = [];
 	const start = async () => {
 		const opened = await reopen();
@@ -94,22 +110,48 @@ async function run(home: string, seed: number): Promise<string[]> {
 	};
 	// A restart cuts off what has not settled.
 	const settle = (step: Promise<unknown>) => going.push(step.catch((error) => check(/closed/.test(String(error)), String(error))));
+	const checkStill = async () => {
+		const before = thaws;
+		// After a restart, a call that waits for approval runs its hooks once more.
+		const asking = (await governance.pending(harness, context)).map(({ taskId }) => taskId);
+		const live = (await harness.inspect(context)).tasks.filter(({ record, state }) => record.abortRequested || !(["sleeping", "waiting"].includes(state.kind) || asking.includes(record.id)));
+		check(thaws !== before || live.length === 0, `${live.map(({ record, state }) => `${record.kind} ${state.kind}`)} while frozen`);
+	};
 	const stopped = (step: ReturnType<typeof governance.freeze>) => {
 		const before = thaws;
+		freezing++;
 		settle(
-			step.then((result) => {
+			step.then(async (result) => {
+				freezing--;
 				cancelled.push(...result.cancelled.map(({ preview }) => preview));
-				if (thaws === before) still = true;
+				if (thaws !== before) return;
+				still = true;
+				await checkStill();
 			}),
 		);
 	};
 	let { harness, governance, root } = await start();
 
+	const create = async () => harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: (await root.agent(context)).model! } }, context);
+	const onePending = async () => {
+		const calls = await governance.pending(harness, context);
+		return calls[Math.floor(chance() * calls.length)];
+	};
 	const take: Record<string, () => Promise<unknown>> = {
 		submit: async () => {
+			if (!governance.isFrozen()) await (await create()).submit({ type: "input", content: "go" }, context);
+		},
+		delegate: async () => {
 			if (governance.isFrozen()) return;
-			const conversation = await harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: (await root.agent(context)).model! } }, context);
-			await conversation.submit({ type: "input", content: "go" }, context);
+			const [child, to] = [await create(), await create()];
+			const reporter = await root.commit((tx) => tx.createTask(Reporter, { to: to.id }, { ownership: { kind: "conversation" }, background: true }), context);
+			await child.submit({ type: "input", content: "go", notify: { taskId: reporter, key: "ended" } }, context);
+		},
+		abort: async () => {
+			const call = await onePending();
+			if (governance.isFrozen() || !call) return;
+			for (const { preview, conversationId } of shown) if (conversationId === call.conversationId) excused.push(preview);
+			settle((await harness.conversation(call.conversationId, context))!.abort(context));
 		},
 		freeze: async () => stopped(governance.freeze(harness, context)),
 		thaw: async () => {
@@ -117,19 +159,24 @@ async function run(home: string, seed: number): Promise<string[]> {
 			settle(governance.unfreeze(harness, context));
 		},
 		decide: async () => {
-			const [call] = await governance.pending(harness, context);
+			const call = await onePending();
 			const allow = chance() < 0.7;
-			if (call && (await governance.decide(harness, { ...call, allow }, context)) === "delivered" && allow) approved.push(call.preview);
+			if (!call || (await governance.decide(harness, { ...call, allow }, context)) !== "delivered") return;
+			answered.push(call.preview);
+			if (allow) approved.push(call.preview);
 		},
 		restart: async () => {
 			// A person can also set the switch by hand.
 			if (chance() < 0.3) writeFileSync(join(home, ".killswitch"), "");
 			stir();
+			// The process ends before a freeze could say what it cancelled.
+			if (freezing > 0) excused.push(...shown.map(({ preview }) => preview));
 			await harness.close(context);
+			freezing = 0;
 			({ harness, governance, root } = await start());
 		},
 	};
-	const often = ["submit", "submit", "submit", "submit", "freeze", "freeze", "freeze", "thaw", "thaw", "thaw", "decide", "decide", "decide", "restart"];
+	const often = ["submit", "submit", "delegate", "delegate", "abort", "abort", "freeze", "freeze", "freeze", "thaw", "thaw", "thaw", "decide", "decide", "decide", "restart"];
 	for (let step = 0; step < STEPS; step++) {
 		const name = often[Math.floor(chance() * often.length)]!;
 		const pause = chance() < 0.3 ? 0 : Math.round(chance() * 40);
@@ -140,17 +187,17 @@ async function run(home: string, seed: number): Promise<string[]> {
 	await Promise.all(going);
 
 	if (governance.isFrozen()) {
-		// After a restart, a call that waits for approval runs its hooks once more.
-		const asking = (await governance.pending(harness, context)).map(({ taskId }) => taskId);
-		const running = (await harness.inspect(context)).tasks.filter(({ record, state }) => !["sleeping", "waiting"].includes(state.kind) && !asking.includes(record.id));
-		check(running.length === 0, `${running.map(({ record, state }) => `${record.kind} ${state.kind}`)} while frozen`);
+		await checkStill();
 		await sleep(50);
 	} else check((await schedules(harness)).filter(({ record }) => !record.abortRequested).length === 1, `${(await schedules(harness)).length} schedules`);
+	const left = (await governance.pending(harness, context)).map(({ preview }) => preview);
+	const lost = shown.filter(({ preview }) => ![...answered, ...cancelled, ...excused, ...left].includes(preview));
+	check(lost.length === 0, `${lost.length} calls gone without a word`);
 	await governance.freeze(harness, context);
 	const sent = lines(home, "sent").map((to) => `Send a message to ${to}`);
 	check(new Set(sent).size === sent.length, "sent twice");
 	check(sent.every((message) => approved.includes(message)), "sent without approval");
-	check(!sent.some((message) => cancelled.includes(message)), "sent, and told as cancelled");
+	check(!answered.some((message) => cancelled.includes(message)), "answered, and told as cancelled");
 	await harness.close(context);
 	return wrong;
 }

@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import type { FauxResponseStep } from "@earendil-works/pi-ai/providers/faux";
-import { defineExtension, defineTask, defineTool, hook, SubmissionSettled, ToolTask } from "@earendil-works/pi-durable";
+import { defineExtension, defineTask, defineTool, hook, ToolTask } from "@earendil-works/pi-durable";
 import type { ConversationId, TaskId } from "@earendil-works/pi-durable";
 import type { ApprovalRequest } from "./index.ts";
 import { temporary, test } from "./test-case.ts";
-import { answers, append, calls, context, eventually, lines, open, sendTool, waiting } from "./test-harness.ts";
+import type { Opened } from "./test-harness.ts";
+import { answers, append, calls, context, eventually, lines, open, Reporter, sendTool, waiting } from "./test-harness.ts";
 
 const stopped = (signal: AbortSignal) => new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve()));
 const failure = fauxAssistantMessage("", { stopReason: "error", errorMessage: "503 overloaded" });
@@ -36,22 +37,6 @@ const Background = defineTask<{ what: "work" | "schedule"; above?: number }, { p
 		await new Promise((resolve) => setTimeout(resolve, 50));
 		await runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), ctx);
 	},
-});
-
-/** Delegated work: tells `to` when the conversation that it waits for has ended. `next` waits for that one. */
-const Reporter = defineTask<{ to: ConversationId; next?: TaskId }, { phase: "wait" } | { phase: "report" }, null>({
-	name: "test.reporter",
-	version: 1,
-	initial: () => ({ phase: "wait" }),
-	phases: {
-		wait: (_task, runtime, ctx) => runtime.commit(() => ({ status: "sleeping", signals: [SubmissionSettled.key("ended")], checkpoint: { phase: "report" } }), ctx),
-		report: async (task, runtime, ctx) => {
-			const { to, next } = task.input;
-			await (await runtime.conversation(to, ctx))!.submit({ type: "input", content: "it ended", requestId: `report:${task.id}`, ...(next && { notify: { taskId: next, key: "ended" } }) }, ctx);
-			await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), ctx);
-		},
-	},
-	abort: (_task, runtime, ctx) => runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), ctx),
 });
 
 const extensions = (home: string) => [
@@ -405,27 +390,77 @@ test("a frozen start stops what was running before any of it runs again", async 
 	await harness.close(context);
 });
 
-test("a frozen start stops a task that was about to go on when the process ended", async (t) => {
-	const home = temporary(t);
-	const first = await open(home, [], extensions(home));
-	first.harness.resume();
-	await first.root.commit((tx) => tx.createTask(Background, { what: "schedule", above: 1 }, { ownership: { kind: "conversation" }, background: true }), context);
-	const schedule = await eventually(async () => (await first.harness.inspect(context)).tasks.find(({ record }) => record.state.status === "sleeping"));
-	await first.harness.close(context);
+/** What each one waits for ends while nothing here can run it, so on record it still waits. */
+for (const [status, leave] of [
+	["waiting", async ({ harness, root }) => {
+		await root.commit((tx) => tx.createTask(Background, { what: "schedule", above: 1 }, { ownership: { kind: "conversation" }, background: true }), context);
+		const schedule = await eventually(async () => (await harness.inspect(context)).tasks.find(({ record }) => record.state.status === "sleeping"));
+		return (after) => after.harness.abortTask(schedule.record.id, context).then(() => after.harness.waitForTask(schedule.record.id, context));
+	}],
+	["sleeping", async ({ harness, root }) => {
+		const reporter = await root.commit((tx) => tx.createTask(Reporter, { to: root.id }, { ownership: { kind: "conversation" }, background: true }), context);
+		const child = await harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: (await root.agent(context)).model! } }, context);
+		await child.submit({ type: "input", content: "go", notify: { taskId: reporter, key: "ended" } }, context);
+		await eventually(async () => (await harness.getTask(reporter, context))!.state.status === "sleeping" || undefined);
+		return async (after) => (await after.harness.conversation(child.id, context))!.abort(context);
+	}],
+] satisfies [string, (before: Opened) => Promise<(after: Opened) => Promise<unknown>>][])
+	test(`a frozen start stops a task that is still ${status} on record, but was about to go on when the process ended`, async (t) => {
+		const home = temporary(t);
+		const first = await open(home, [never], extensions(home));
+		first.harness.resume();
+		const end = await leave(first);
+		await first.harness.close(context);
 
-	// What it waits for ends while nothing here can run it, so it is still on record as waiting.
-	const second = await open(home, [], []);
-	await second.harness.abortTask(schedule.record.id, context);
-	await second.harness.waitForTask(schedule.record.id, context);
-	assert.deepEqual((await second.harness.inspect(context)).tasks.map(({ record }) => record.state.status), ["waiting"]);
-	writeFileSync(join(home, ".killswitch"), "");
-	await second.harness.close(context);
+		const second = await open(home, [], []);
+		await end(second);
+		assert.deepEqual((await second.harness.inspect(context)).tasks.map(({ record }) => record.state.status), [status]);
+		writeFileSync(join(home, ".killswitch"), "");
+		await second.harness.close(context);
 
-	const { harness, governance } = await open(home, [], extensions(home));
-	await governance.start(harness, context);
-	assert.deepEqual((await harness.inspect(context)).tasks, []);
-	await harness.close(context);
-});
+		const { harness, governance } = await open(home, [], extensions(home));
+		await governance.start(harness, context);
+		assert.deepEqual((await harness.inspect(context)).tasks, []);
+		await harness.close(context);
+	});
+
+for (const [source, ask] of [
+	["a script", calls("codemode", { code: `await tools.send({ to: "ann" });` })],
+	["the model, beside other work", both()],
+] as const)
+	for (const how of ["its conversation was already being stopped", "another freeze was at it", "the process ended during a freeze"])
+		test(`a freeze waits for a call of ${source} that the user is just being told of when ${how}`, async (t) => {
+			const home = temporary(t);
+			const told: ApprovalRequest[] = [];
+			let arrive = () => {};
+			const notify = (request: ApprovalRequest) => (told.push(request), new Promise<boolean>((resolve) => (arrive = () => resolve(true))));
+			const { harness, governance, root } = await open(home, [ask, never], extensions(home), { notify });
+			const child = await harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: (await root.agent(context)).model! } }, context);
+			const reporter = await root.commit((tx) => tx.createTask(Reporter, { to: root.id }, { ownership: { kind: "conversation" }, background: true }), context);
+			await child.submit({ type: "input", content: "go", notify: { taskId: reporter, key: "ended" } }, context);
+			await eventually(() => told[0]);
+
+			const stopping = how.startsWith("its") ? child.abort(context) : governance.freeze(harness, context);
+			await eventually(async () => (await harness.getTask(told[0]!.taskId, context))!.abortRequested || undefined);
+			let at = { harness, governance };
+			if (how.startsWith("the")) {
+				const copy = join(home, "copy");
+				mkdirSync(copy);
+				for (const file of readdirSync(home).filter((name) => name !== "copy")) copyFileSync(join(home, file), join(copy, file));
+				at = await open(copy, [never], extensions(copy));
+			}
+			const freezing = at.harness === harness ? governance.freeze(harness, context) : at.governance.start(at.harness, context);
+			setTimeout(() => arrive(), 50);
+			const { cancelled } = await freezing;
+			assert.deepEqual((await at.harness.inspect(context)).tasks, []);
+			assert.deepEqual(cancelled, told);
+			at.harness.resume();
+			await new Promise((resolve) => setTimeout(resolve, 100));
+			assert.deepEqual((await at.harness.inspect(context)).tasks, [], "nothing goes on, such as an answer to the end of the conversation");
+			await stopping;
+			if (at.harness !== harness) await at.harness.close(context);
+			await harness.close(context);
+		});
 
 test("a call that waits for approval outlives a restart while frozen, and can be approved after the thaw", async (t) => {
 	const home = temporary(t);

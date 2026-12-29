@@ -30,13 +30,15 @@ type LiveTask<Id, Conversation> = {
 	readonly conversationId: Conversation;
 	readonly owner?: Id;
 	readonly background: boolean;
+	readonly abortRequested: boolean;
 	/** Not the status on record: that says "waiting" also of a task that is about to go on, as what it waited for has ended. */
 	readonly state: string;
 };
 
 /**
- * The conversations and background tasks with something running, queued, or about to retry. A conversation in which only
- * the calls of `asking` are left, which wait for a person, is not among them, since stopping it would throw them away.
+ * The conversations and background tasks with something running, queued, about to retry, or still being stopped. A
+ * conversation in which only the calls of `asking` are left, which wait for a person, is not among them, since stopping
+ * it would throw them away.
  */
 export function toStop<Id, Conversation>(tasks: readonly LiveTask<Id, Conversation>[], asking: ReadonlySet<Id>) {
 	const byId = new Map(tasks.map((task) => [task.id, task]));
@@ -45,7 +47,7 @@ export function toStop<Id, Conversation>(tasks: readonly LiveTask<Id, Conversati
 	for (const task of tasks) {
 		let top = task;
 		while (top.owner !== undefined && byId.has(top.owner)) top = byId.get(top.owner)!;
-		if (asking.has(task.id) || isStill(task, top.background)) continue;
+		if (!task.abortRequested && (asking.has(task.id) || isStill(task, top.background))) continue;
 		if (top.background) background.add(top.id);
 		else conversations.add(top.conversationId);
 	}

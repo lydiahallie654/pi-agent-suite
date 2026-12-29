@@ -1,19 +1,18 @@
 // Freezes, thaws, approvals, aborts and restarts in random order. They overlap in more ways than anyone can list, and what a
 // listed test misses here is a message sent twice or work that runs on while frozen.
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { test } from "node:test";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { FauxResponseStep } from "@earendil-works/pi-ai/providers/faux";
 import { defineExtension, defineTask, defineTool } from "@earendil-works/pi-durable";
 import type { ConversationId, Harness } from "@earendil-works/pi-durable";
 import type { ApprovalRequest } from "./index.ts";
-import { temporary } from "./test-case.ts";
+import { temporary, test } from "./test-case.ts";
 import { context, lines, open, Reporter, sendTool } from "./test-harness.ts";
 
 /** Chosen so that several of them go wrong when a guard is taken out of a freeze or a thaw: few seeds meet the rare overlaps. */
-const SEEDS = [7, 8, 27, 33, 50, 73, 100, 199, 228, 328, 336, 443, 1203, 2223, 2424, 3493, 3533];
+const SEEDS = [7, 8, 27, 33, 50, 73, 100, 199, 228, 328, 336, 443, 1203, 1318, 2223, 2424, 3493, 3533, 5226, 7794, 11495];
 const STEPS = 12;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -172,8 +171,15 @@ async function run(home: string, seed: number): Promise<string[]> {
 			if (allow) approved.push(call.preview);
 		},
 		restart: async () => {
+			const luck = chance();
 			// A person can also set the switch by hand.
-			if (chance() < 0.3) writeFileSync(join(home, ".killswitch"), "");
+			if (luck < 0.3) writeFileSync(join(home, ".killswitch"), "");
+			// Closing writes what a process that is killed never gets to write: that one leaves its files as they are now.
+			if (luck < 0.15 || luck > 0.65) {
+				const left = home;
+				home += "'";
+				cpSync(left, home, { recursive: true });
+			}
 			stir();
 			// The process ends before a freeze could say what it cancelled.
 			if (freezing > 0) excused.push(...shown.map(({ preview }) => preview));
@@ -220,7 +226,7 @@ async function run(home: string, seed: number): Promise<string[]> {
 }
 
 // It takes a second or two, but longer than the 10 seconds of the other tests when the machine is busy.
-test("in any order, a freeze stops everything, a thaw restores each schedule once, and an approved message is sent at most once", { timeout: 60_000 }, async (t) => {
+test("in any order, a freeze stops everything, a thaw restores each schedule once, and an approved message is sent at most once", async (t) => {
 	const home = temporary(t);
 	const wrong = await Promise.all(
 		SEEDS.map((seed) => {
@@ -230,4 +236,4 @@ test("in any order, a freeze stops everything, a thaw restores each schedule onc
 		}),
 	);
 	assert.deepEqual(wrong.flat(), []);
-});
+}, 60_000);

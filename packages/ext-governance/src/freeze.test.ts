@@ -49,7 +49,8 @@ const extensions = (home: string) => [
 				name: "work",
 				description: "Work until stopped",
 				parameters: { type: "object" },
-				execute: async (_args, _api, ctx) => {
+				execute: async (_args, api, ctx) => {
+					api.diagnostic({ severity: "info", message: "Working" });
 					append(home, "work", "started");
 					await stopped(ctx.abortSignal!);
 					append(home, "work", "stopped");

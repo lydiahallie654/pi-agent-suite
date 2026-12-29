@@ -3,11 +3,11 @@
 import { defineExtension } from "@earendil-works/pi-durable";
 import { answers, calls, context, open, sendTool, waiting } from "./test-harness.ts";
 
-const [home, model, hang] = process.argv.slice(2) as [string, "asks" | "scripts" | "answers" | "asks again", "hang" | undefined];
+const [home, model, hang] = process.argv.slice(2) as [string, "asks" | "scripts" | "answers" | "asks again" | "stops", "hang" | undefined];
 
 const script = calls("codemode", { code: `await tools.send({ to: "bob" });` });
 const seen = answers((text) => process.send!({ seen: text }));
-const replies = { asks: [calls("send", { to: "bob" }), seen], scripts: [script, seen], answers: [seen], "asks again": [answersThenAsks(), seen] }[model];
+const replies = { asks: [calls("send", { to: "bob" }), seen], scripts: [script, seen], answers: [seen], "asks again": [answersThenAsks(), seen], stops: [seen] }[model];
 
 /** Shows what the model was told about the interrupted call, then calls the tool again. */
 function answersThenAsks() {
@@ -21,6 +21,13 @@ const opened = await open(home, replies, [defineExtension({ name: "sending", too
 	process.send!("sent");
 	if (hang) await new Promise(() => {});
 } })] })]);
+if (model === "stops") {
+	// What the last process left is stopped before it goes on, by the switch or by the user.
+	const { harness, governance, root } = opened;
+	await (governance.isFrozen() ? governance.start(harness, context) : root.abort(context));
+	await governance.unfreeze(harness, context);
+	await (await opened.go("request-2")).wait(context);
+}
 const submission = await opened.go();
 const request = await waiting(opened);
 process.send!({ waiting: request });

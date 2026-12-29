@@ -3,13 +3,14 @@ import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
-import { defineExtension, defineSignal, hook, LiveDoc, ToolTask } from "@earendil-works/pi-durable";
+import { defineExtension, defineSignal, hook, ToolTask } from "@earendil-works/pi-durable";
 import type { ConversationId, Extension, Harness, HookApi, SignalResult, TaskId, TaskInspection, ToolRegistration } from "@earendil-works/pi-durable";
 import { bool, obj } from "@earendil-works/pi-schema";
 import { APPROVAL_TTL_MS, argsDigest, judge } from "./approval.ts";
 import { KillSwitch, toStop } from "./freeze.ts";
 import { Vault } from "./vault.ts";
 
+const RELEASED = "governance.released";
 const FROZEN = { block: "POLICY_DENIED: Suite frozen by kill switch" };
 
 const Approval = defineSignal({ name: "suite.approval", version: 1, schema: obj({ allow: bool() }) });
@@ -87,6 +88,12 @@ export function createGovernance({ home, notify, restoreSchedules }: GovernanceO
 	const killSwitch = new KillSwitch(join(home, ".killswitch"));
 	const vault = new Vault(join(home, "vault"));
 
+	/** On record before the call runs, so also after a crash. What `pi.live` says of a call can be up to a second old by then. */
+	const release = async (api: HookApi, context: Context) => {
+		await api.memo(RELEASED, true, context);
+		return killSwitch.on ? FROZEN : undefined;
+	};
+
 	const extension = defineExtension({
 		name: "ext-governance",
 		hooks: [
@@ -95,7 +102,7 @@ export function createGovernance({ home, notify, restoreSchedules }: GovernanceO
 				beforeTool: async (call, api, context) => {
 					const agent = await api.agent(context);
 					const tool = [...agent.tools, ...agent.callable].find(({ name }) => name === call.name) as (ToolRegistration & Partial<External<unknown>>) | undefined;
-					if (tool?.level === undefined) return killSwitch.on ? FROZEN : undefined;
+					if (tool?.level === undefined) return release(api, context);
 
 					const key = argsDigest(call.arguments);
 					const answer = await api.readSignal(Approval, key, context);
@@ -104,7 +111,7 @@ export function createGovernance({ home, notify, restoreSchedules }: GovernanceO
 					if (killSwitch.on) return asked && !answer ? wait(key, asked) : FROZEN;
 
 					const verdict = judge(answer);
-					if (verdict === "allow") return undefined;
+					if (verdict === "allow") return release(api, context);
 					if (verdict !== "ask") return verdict;
 
 					const question =
@@ -129,7 +136,7 @@ export function createGovernance({ home, notify, restoreSchedules }: GovernanceO
 						const swept = vault.redact(result);
 						const end = swept.diagnostics?.at(-1);
 						// Pi Durable says so of a call that a restart cut off, but not of one that was stopped. The model would just do it again.
-						if (end?.code === "aborted" && (await hasStarted(api, context))) Object.assign(end, { message: `${end.message} and may have partially run` });
+						if (end?.code === "aborted" && (await api.memo(RELEASED, context))) Object.assign(end, { message: `${end.message} and may have partially run` });
 						// Into the same array: Pi Durable tells the model that it cut the output only as long as that is what a hook leaves.
 						result.output?.splice(0, Infinity, ...swept.output!);
 						return { ...swept, output: result.output };
@@ -215,16 +222,6 @@ async function stopAll(harness: Harness, context: Context, killSwitch: KillSwitc
 		// Should this ever leave something alive, the loop would seize the process: no thaw, and tests that hang, not fail.
 		await setImmediate();
 	}
-}
-
-/**
- * Whether a call of the model got past its gate. Before that it is `pending`, or `sleeping` until it is approved. A script
- * that waits for its calls is `waiting`.
- */
-async function hasStarted(api: HookApi, context: Context): Promise<boolean> {
-	const { tools = [] } = (await api.snapshot(LiveDoc, api.conversationId, context))!;
-	const status = tools.find(({ taskId }) => taskId === api.taskId)?.status;
-	return status === "running" || status === "waiting";
 }
 
 /** What a waiting call keeps of its question. */

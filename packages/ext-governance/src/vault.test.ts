@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineExtension, defineTool, hook, ToolTask } from "@earendil-works/pi-durable";
@@ -31,6 +31,23 @@ test("a secret is only readable through the vault", (t) => {
 	assert.notDeepEqual(sealed(), before, "never the same key and IV twice");
 });
 
+test("storing a secret leaves the old file whole until the new one is there", (t) => {
+	const directory = temporary(t);
+	new Vault(directory).set("smtp", SECRET);
+	const before = readFileSync(join(directory, "secrets.enc"));
+	const old = openSync(join(directory, "secrets.enc"), "r");
+	new Vault(directory).set("token", "s3cret");
+	assert.deepEqual(readFileSync(old), before);
+	closeSync(old);
+});
+
+test("a name has to work in a handle", (t) => {
+	const vault = new Vault(temporary(t));
+	for (const name of ["", "vault://smtp", "a b"]) assert.throws(() => vault.set(name, SECRET), /name/);
+	vault.set("smtp_2.example-com", SECRET);
+	assert.equal(vault.reveal("vault://smtp_2.example-com"), SECRET);
+});
+
 test("asking for a secret that is not there names the handle, and never repeats a secret put in its place", (t) => {
 	const vault = new Vault(temporary(t));
 	vault.set("smtp", SECRET);
@@ -45,6 +62,30 @@ test("a key in the environment is used instead of a file", (t) => {
 	new Vault(directory).set("smtp", SECRET);
 	assert.deepEqual(readdirSync(directory), ["secrets.enc"]);
 	assert.equal(new Vault(directory).reveal("vault://smtp"), SECRET);
+});
+
+test("a vault that another key made says which key it was tried with, and a lost key is not made anew", (t) => {
+	const directory = temporary(t);
+	const vault = new Vault(directory);
+	vault.set("smtp", SECRET);
+	t.after(() => delete process.env.SUITE_VAULT_KEY);
+	process.env.SUITE_VAULT_KEY = Buffer.alloc(32, 1).toString("base64");
+	assert.throws(() => new Vault(directory), { message: `Cannot open ${join(directory, "secrets.enc")} with the key in SUITE_VAULT_KEY` });
+	delete process.env.SUITE_VAULT_KEY;
+	rmSync(join(directory, "master.key"));
+	for (const open of [() => new Vault(directory), () => vault.set("token", "s3cret")]) assert.throws(open, { message: `Cannot open ${join(directory, "secrets.enc")} with the key in ${join(directory, "master.key")}` });
+	assert.deepEqual(readdirSync(directory), ["secrets.enc"]);
+});
+
+test("the vault's own key is redacted too, wherever it comes from", (t) => {
+	const directory = temporary(t);
+	t.after(() => delete process.env.SUITE_VAULT_KEY);
+	process.env.SUITE_VAULT_KEY = Buffer.alloc(32, 1).toString("base64");
+	assert.equal(new Vault(directory).redact(`SUITE_VAULT_KEY=${process.env.SUITE_VAULT_KEY}`), "SUITE_VAULT_KEY=[vault key]");
+	delete process.env.SUITE_VAULT_KEY;
+	const vault = new Vault(directory);
+	vault.set("smtp", SECRET);
+	assert.equal(vault.redact(readFileSync(join(directory, "master.key"), "utf8")), "[vault key]");
 });
 
 for (const [what, spoil] of [
@@ -106,13 +147,20 @@ const leaking = (home: string) => {
 				structuredOutputSchema: obj({ token: str() }),
 				execute: async () => ({ output: [{ type: "text", text: "got it" }], structuredOutput: { token: SECRET } }),
 			}),
+			tool("long", async (_args, api) => {
+				api.output(`got ${SECRET}\n${"line\n".repeat(3000)}`);
+				return {};
+			}),
 			tool("cut", async (_args, api, { abortSignal }) => {
-				api.output(`got ${SECRET}`);
+				api.output(`got ${SECRET}\n${"line\n".repeat(3000)}`);
 				append(home, "cut", "started");
 				await new Promise<void>((resolve) => abortSignal!.addEventListener("abort", () => resolve()));
 				return {};
 			}),
-			tool("harmless", async () => ({ output: [{ type: "text", text: "nothing" }], details: { count: 1 } })),
+			tool("harmless", async (_args, api) => {
+				api.output("nothing\n".repeat(3000));
+				return { details: { count: 1 } };
+			}),
 		],
 		hooks: [hook(ToolTask, { afterTool: (call, result) => (call.name === "harmless" ? undefined : { ...result, details: { added: SECRET } }) })],
 	});
@@ -122,20 +170,22 @@ test("neither the model, nor a script, nor the transcript gets a secret that a t
 	const home = temporary(t);
 	const seen: string[] = [];
 	const answer = answers((text) => seen.push(text));
-	const opened = await open(home, [...[...leaks, "harmless"].flatMap((name) => [calls(name, {}), answer]), calls("codemode", { code: script }), answer], [leaking(home)]);
+	const direct = [...leaks, "long", "harmless"];
+	const opened = await open(home, [...direct.flatMap((name) => [calls(name, {}), answer]), calls("codemode", { code: script }), answer], [leaking(home)]);
 	// Stored by another process while the suite runs.
 	new Vault(join(home, "vault")).set("smtp", SECRET);
-	for (const name of [...leaks, "harmless", "script"]) await (await opened.go(name)).wait(context);
+	for (const name of [...direct, "script"]) await (await opened.go(name)).wait(context);
 
 	assert.match(seen[0]!, /got vault:\/\/smtp/);
 	assert.match(seen[1]!, /got vault:\/\/smtp/);
 	assert.match(seen[2]!, /refused vault:\/\/smtp/);
 	assert.match(seen[3]!, /used vault:\/\/smtp/);
 	assert.match(seen[4]!, /got it/);
-	assert.match(seen[5]!, /nothing/);
+	assert.match(seen[5]!, /got vault:\/\/smtp.*Output truncated/);
+	assert.match(seen[6]!, /nothing.*Output truncated/);
 	const dotted = (text: string) => [...text].join(".");
-	assert.equal(seen[6]!.split(dotted("vault://smtp")).length - 1, 4, seen[6]);
-	assert.equal(seen[6]!.includes(dotted(SECRET)), false);
+	assert.equal(seen[7]!.split(dotted("vault://smtp")).length - 1, 4, seen[7]);
+	assert.equal(seen[7]!.includes(dotted(SECRET)), false);
 	const transcript = JSON.stringify(await opened.root.context(context));
 	assert.equal(transcript.includes(SECRET), false);
 	assert.match(transcript, /"count":1/);
@@ -161,6 +211,7 @@ test("what a call had put out when it was stopped, or the process ended, is swep
 	const { entries, messages } = await after.root.context(context);
 	assert.equal(JSON.stringify(entries).includes(SECRET), false);
 	assert.equal(JSON.stringify(messages).match(/got vault:\/\/smtp/g)?.length, 2);
+	assert.equal(JSON.stringify(messages).match(/Output truncated/g)?.length, 2);
 	await after.harness.close(context);
 });
 
@@ -182,7 +233,9 @@ test("while the vault cannot be read, nobody gets output that was not swept", as
 
 test("the command line stores what it reads from stdin", (t) => {
 	const home = temporary(t);
-	const out = execFileSync(process.execPath, [fileURLToPath(new URL("vault.cli.ts", import.meta.url)), home, "smtp"], { input: `${SECRET}\n`, encoding: "utf8" });
+	const cli = fileURLToPath(new URL("vault.cli.ts", import.meta.url));
+	const out = execFileSync(process.execPath, [cli, home, "smtp"], { input: `${SECRET}\n`, encoding: "utf8" });
 	assert.equal(out, "Stored vault://smtp\n");
 	assert.equal(new Vault(join(home, "vault")).reveal("vault://smtp"), SECRET);
+	assert.throws(() => execFileSync(process.execPath, [cli, home], { input: SECRET, stdio: "pipe" }), /Usage/);
 });

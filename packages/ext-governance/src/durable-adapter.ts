@@ -126,7 +126,10 @@ export function createGovernance({ home, notify, restoreSchedules }: GovernanceO
 				// to the user, never to the model.
 				afterTool: (_call, result) => {
 					try {
-						return vault.redact(result);
+						const swept = vault.redact(result);
+						// Into the same array: Pi Durable tells the model that it cut the output only as long as that is what a hook leaves.
+						result.output?.splice(0, Infinity, ...swept.output!);
+						return { ...swept, output: result.output };
 					} catch {
 						// A hook that throws would leave the result as it is.
 						return { isError: true, output: [{ type: "text", text: "Output withheld: the vault cannot be read, so secrets in it cannot be found." }] };

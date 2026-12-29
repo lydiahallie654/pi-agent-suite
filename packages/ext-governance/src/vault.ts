@@ -22,11 +22,13 @@ export class Vault {
 	}
 
 	set(name: string, secret: string): void {
+		if (!/^[\w.-]+$/.test(name)) throw new Error("The name of a secret has only letters, digits, dots, _ and -");
 		if (secret === "") throw new Error("A secret cannot be empty");
-		if (!process.env.SUITE_VAULT_KEY && !existsSync(this.#keyFile)) writeFileSync(this.#keyFile, randomBytes(32).toString("base64"), { mode: 0o600, flush: true });
+		const secrets = this.#read().set(name, secret);
+		if (!this.#key()) writeFileSync(this.#keyFile, randomBytes(32).toString("base64"), { mode: 0o600, flush: true });
 		const iv = randomBytes(12);
-		const cipher = createCipheriv("aes-256-gcm", this.#key(), iv);
-		const sealed = Buffer.concat([cipher.update(JSON.stringify([...this.#read().set(name, secret)])), cipher.final()]);
+		const cipher = createCipheriv("aes-256-gcm", Buffer.from(this.#key(), "base64"), iv);
+		const sealed = Buffer.concat([cipher.update(JSON.stringify([...secrets])), cipher.final()]);
 		writeFileSync(`${this.#file}.new`, Buffer.concat([iv, cipher.getAuthTag(), sealed]), { mode: 0o600, flush: true });
 		renameSync(`${this.#file}.new`, this.#file);
 	}
@@ -40,12 +42,15 @@ export class Vault {
 		return secret;
 	}
 
-	/** `value` with every secret in its strings replaced by its handle. */
+	/** `value` with every secret in its strings replaced by its handle, and the vault's own key, which `env` prints, too. */
 	redact<T>(value: T): T {
+		const secrets = Array.from(this.#read(), ([name, secret]) => [HANDLE + name, secret] as const);
+		const key = this.#key();
+		if (key) secrets.push(["[vault key]", key]);
 		// The longest first, as one secret can be part of another.
-		const secrets = [...this.#read()].sort(([, a], [, b]) => b.length - a.length);
+		secrets.sort(([, a], [, b]) => b.length - a.length);
 		const clean = (item: unknown): unknown => {
-			if (typeof item === "string") return secrets.reduce((text, [name, secret]) => text.replaceAll(secret, HANDLE + name), item);
+			if (typeof item === "string") return secrets.reduce((text, [handle, secret]) => text.replaceAll(secret, handle), item);
 			if (Array.isArray(item)) return item.map(clean);
 			if (item === null || typeof item !== "object") return item;
 			return Object.fromEntries(Object.entries(item).map(([key, part]) => [clean(key), clean(part)]));
@@ -53,14 +58,20 @@ export class Vault {
 		return clean(value) as T;
 	}
 
-	#key(): Buffer {
-		return Buffer.from(process.env.SUITE_VAULT_KEY || readFileSync(this.#keyFile, "utf8"), "base64");
+	/** Empty while there is none. */
+	#key(): string {
+		return process.env.SUITE_VAULT_KEY || (existsSync(this.#keyFile) ? readFileSync(this.#keyFile, "utf8") : "");
 	}
 
 	#read(): Map<string, string> {
 		if (!existsSync(this.#file)) return new Map();
 		const bytes = readFileSync(this.#file);
-		const decipher = createDecipheriv("aes-256-gcm", this.#key(), bytes.subarray(0, 12)).setAuthTag(bytes.subarray(12, 28));
-		return new Map(JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString()));
+		try {
+			const decipher = createDecipheriv("aes-256-gcm", Buffer.from(this.#key(), "base64"), bytes.subarray(0, 12)).setAuthTag(bytes.subarray(12, 28));
+			return new Map(JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString()));
+		} catch (cause) {
+			// Often the wrong key: a shell and the service can have different environments.
+			throw new Error(`Cannot open ${this.#file} with the key in ${process.env.SUITE_VAULT_KEY ? "SUITE_VAULT_KEY" : this.#keyFile}`, { cause });
+		}
 	}
 }

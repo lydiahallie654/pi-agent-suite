@@ -521,6 +521,33 @@ test("what an undo took apart no Dream puts together again, until the user says 
 	const result = await dream(store, host((groups) => mergeAll("英文提交信息")([without(groups.flat()).length > 1 ? without(groups.flat()) : groups.flat()])), never);
 	assert.deepEqual([active(store), result?.merged, result?.dropped], [["提交信息用英文", "英文提交信息"], 1, 1]);
 
+	// Two Dreams that each retired one for the same memory: whichever is undone first, the three stand side by side.
+	for (const order of [[1, 2], [2, 1]]) {
+		const { store, add } = empty(t);
+		const [docker, podman] = [add("部署用 Docker", deploy), add("部署改用 Podman", deploy)];
+		await dream(store, host(() => [{ retire: docker, by: podman }]), never);
+		const k8s = add("部署改用 k8s", deploy);
+		const message = store.addMessage({ session: "s9", entry: "e1", at: START + 10 * DAY, text: "还是用 Podman" });
+		store.addEvidence(podman, { message, quote: "还是用 Podman" });
+		await dream(store, host(() => (store.inUse(k8s) ? [{ retire: k8s, by: podman }] : [])), never);
+		for (const [i, id] of order.entries()) store.undoDream(id, START + (20 + i) * DAY);
+		const old = add("部署用 podman", deploy); // said before the undo, and part of neither
+		assert.deepEqual([[docker, podman], [k8s, podman], [docker, k8s], [old, podman]].map((pair) => store.apart(pair)), [true, true, true, false], `${order}`);
+		await dream(store, host(() => [{ retire: docker, by: k8s }]), never);
+		assert.ok(store.inUse(docker));
+	}
+});
+
+test("an undo keeps apart what the Dream had put together and nothing else, and the model is told of it", async (t) => {
+	// The model is told of the pairs an undo took apart, and of no others.
+	const { store: told, add: note } = empty(t);
+	const [before, , after] = ["部署用 Docker", "部署前先跑测试", "部署改用 Podman"].map((content) => note(content, deploy));
+	await dream(told, host(() => [{ retire: before, by: after }]), never);
+	told.undoDream(1, START + 20 * DAY);
+	const model = host(() => []);
+	await dream(told, model, never);
+	assert.deepEqual([model.asked.length, model.apart], [1, [["部署用 Docker", "部署改用 Podman"]]]);
+
 	// What went into one of them only in a later Dream, undone as well, was never put together with the other.
 	const { store: three, add: tell } = empty(t);
 	const [docker, podman, nomad] = ["部署用 Docker", "部署改用 Podman", "部署试试 Nomad"].map((content) => tell(content, deploy)) as [number, number, number];
@@ -531,18 +558,6 @@ test("what an undo took apart no Dream puts together again, until the user says 
 	}
 	assert.deepEqual(active(three), ["部署改用 Podman", "部署试试 Nomad"]);
 
-	// Said again in a memory of its own, to the letter or not, it overtakes the other, or is one with both.
-	for (const again of ["部署用 Docker", "部署还是用回 Docker"])
-		for (const reply of [([group]: Record_[][]) => group!.slice(0, -1).map(({ id }) => ({ retire: id, by: group!.at(-1)!.id })), mergeAll(again)]) {
-			const { store, add } = empty(t);
-			for (const content of ["部署用 Docker", "部署改用 Podman"]) add(content, deploy);
-			await dream(store, host(retire), never);
-			store.undoDream(1, START + 2 * DAY);
-			add(again, deploy);
-			await dream(store, host(reply), never);
-			assert.deepEqual(active(store), [again]);
-		}
-
 	// What it had put into two different ones is not apart by that.
 	const { store: two, add: say } = empty(t);
 	const [english, , sentence] = ["提交信息写英文", "提交信息用英文", "提交信息用一句话", "提交信息一句话说清"].map((text) => say(text, commit));
@@ -552,6 +567,21 @@ test("what an undo took apart no Dream puts together again, until the user says 
 	two.undoDream(1);
 	await dream(two, host(() => [{ retire: english, by: sentence }]), never);
 	assert.ok(!two.inUse(english!));
+});
+
+test("what is said again after an undo, in a memory of its own, is tidied as ever", async (t) => {
+	// To the letter or not, it overtakes the other or is one with both.
+	const retire = ([group]: Record_[][]) => group!.slice(0, -1).map(({ id }) => ({ retire: id, by: group!.at(-1)!.id }));
+	for (const again of ["部署用 Docker", "部署还是用回 Docker"])
+		for (const reply of [retire, mergeAll(again)]) {
+			const { store, add } = empty(t);
+			for (const content of ["部署用 Docker", "部署改用 Podman"]) add(content, deploy);
+			await dream(store, host(retire), never);
+			store.undoDream(1, START + 2 * DAY);
+			add(again, deploy);
+			await dream(store, host(reply), never);
+			assert.deepEqual(active(store), [again]);
+		}
 });
 
 test("what an undo brings back is looked at beside what later Dreams have looked at", async (t) => {

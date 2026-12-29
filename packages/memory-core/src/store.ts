@@ -328,9 +328,9 @@ export class MemoryStore {
 			.get(JSON.stringify(ids));
 	}
 
-	/** What stands apart from any of `ids`, by undoing a Dream later than `after`, stands apart from `id` too: one made of them, or one that had gone into them. */
-	keepApart(id: number, ids: readonly number[], after = 0): void {
-		this.db.prepare("INSERT OR IGNORE INTO apart SELECT ?, dream, heir FROM apart WHERE memory IN (SELECT value FROM json_each(?)) AND dream > ?").run(id, JSON.stringify(ids), after);
+	/** What stands apart from any of `ids` stands apart from `made` too, which a Dream made of them. */
+	keepApart(made: number, ids: readonly number[]): void {
+		this.db.prepare("INSERT OR IGNORE INTO apart SELECT ?, dream, heir FROM apart WHERE memory IN (SELECT value FROM json_each(?))").run(made, JSON.stringify(ids));
 	}
 
 	/** Memories in use that say the same to the letter, one of them new since the last Dream, but for what an undo took apart. */
@@ -399,10 +399,15 @@ export class MemoryStore {
 			const heir = (id: number): number => (went.get(id) ? heir(went.get(id) as number) : id);
 			const groups = restored.map((id) => [id, heir(id)] as const);
 			for (const id of restored) this.db.prepare("UPDATE memories SET retired_at = NULL, replaced_by = NULL, retired_in = NULL WHERE id = ?").run(id);
-			for (const [id, into] of groups) this.keepApart(id, [into], dream);
 			this.forgetMade(undone.filter((row) => row.made_in === dream).map((row) => row.id as number), restored);
+			// With all that earlier Dreams had put behind them, for when those are undone too.
 			for (const [id, into] of groups)
-				for (const one of [id, into]) if (this.inUse(one)) this.db.prepare("INSERT OR IGNORE INTO apart VALUES (?, ?, ?)").run(one, dream, into);
+				this.db
+					.prepare(
+						`WITH RECURSIVE line (id) AS (SELECT value FROM json_each(?1) UNION SELECT memories.id FROM memories JOIN line ON replaced_by = line.id)
+						INSERT OR IGNORE INTO apart SELECT id, ?2, ?3 FROM line JOIN memories USING (id)`,
+					)
+					.run(JSON.stringify([id, into]), dream, into);
 			for (const id of new Set(groups.flat())) if (this.inUse(id)) this.inherit(id);
 			this.untidy(restored);
 			const { kept } = this.db.prepare("SELECT count(*) AS kept FROM memories WHERE retired_in = ?1 AND made_in IS NOT ?1").get(dream)!;

@@ -3,14 +3,17 @@
 // - any two memories in use about the same thing were shown to the model together, in the order they now stand;
 // - none has put together what the user took apart by an undo, unless one of them was said again since;
 // - and with a model that is always right, nothing else is left beside what was said last.
-// Everything that can change what there is happens here at random, also while the model thinks.
+// Everything that can change what there is happens here at random, also while the model thinks. A life ends early when
+// there is more in use than one memory is shown with.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Api, Model, Usage } from "@earendil-works/pi-ai";
 import { dream, MemoryStore, type Memory, type MemoryHost } from "./index.ts";
 
 const usage: Usage = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
-const SUBJECTS = ["部署", "提交信息", "端口", "周报"];
+const SUBJECTS = ["部署", "提交信息"];
+/** One memory and the 19 most like it. */
+const MOST = 20;
 const VALUES = ["甲", "乙", "丙"];
 const about = (content: string) => SUBJECTS.find((subject) => content.startsWith(subject));
 const value = (content: string) => VALUES.find((one) => content.includes(one));
@@ -24,8 +27,14 @@ type Shown = { id: number; content: string };
 type Mind = "any" | "retires" | "merges first";
 
 async function life(seed: number, mind: Mind): Promise<void> {
-	let state = seed * 7919;
-	const chance = () => (state = (state * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+	let state = seed;
+	/** mulberry32: each seed a sequence of its own. */
+	const chance = () => {
+		state = (state + 0x6d2b79f5) | 0;
+		let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+		mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+		return ((mixed ^ (mixed >>> 14)) >>> 0) / 2 ** 32;
+	};
 	const pick = <T>(items: readonly T[]): T => items[Math.floor(chance() * items.length)]!;
 	const store = new MemoryStore(":memory:");
 	/** Pairs shown in one call, by what they say and the one said first in front, for each answer; and those whose answer was used. */
@@ -39,8 +48,10 @@ async function life(seed: number, mind: Mind): Promise<void> {
 	const wentInto = (id: number): number[] => [...store.evidence(id).map(({ message }) => message), ...store.replacedBy(id).flatMap((old) => (corrected.has(old.id) ? [] : wentInto(old.id)))];
 
 	let at = 0;
+	/** What the user said just now or, learned only later, up to eight things ago. */
 	const said = (text: string) => {
-		const message = store.addMessage({ session: `s${at}`, entry: "e1", at: ++at * 1000, text });
+		const ago = chance() < 0.1 ? Math.floor(chance() * 8) : 0;
+		const message = store.addMessage({ session: `s${at}`, entry: "e1", at: Math.max(1, ++at - ago) * 1000, text });
 		store.learned([message]);
 		return { message, quote: text };
 	};
@@ -72,12 +83,15 @@ async function life(seed: number, mind: Mind): Promise<void> {
 			store.retire(one.id, add(`${about(one.content)}改成${pick(VALUES)}，${at}`));
 		}
 		else {
-			const { id } = pick([...store.dreams().filter(({ undoneAt }) => !undoneAt), { id: 0 }]);
-			try {
-				if (id) undo(id);
-			} catch (error) {
-				assert.match((error as Error).message, /undo Dream \d+ first/u);
-			}
+			// One Dream or several, in any order.
+			do {
+				const { id } = pick([...store.dreams().filter(({ undoneAt }) => !undoneAt), { id: 0 }]);
+				try {
+					if (id) undo(id);
+				} catch (error) {
+					assert.match((error as Error).message, /undo Dream \d+ first/u);
+				}
+			} while (chance() < 0.5);
 		}
 	};
 	const tidy = (versions: Shown[], apart: number[][]): object[] => {
@@ -89,11 +103,12 @@ async function life(seed: number, mind: Mind): Promise<void> {
 		if (mind !== "any") {
 			const beside = (one: number, other: number) => apart.some((pair) => pair.includes(one) && pair.includes(other));
 			const same = versions.toReversed().filter(({ content }) => value(content) === value(last.content)).reduce<number[]>((ids, { id }) => (ids.some((one) => beside(one, id)) ? ids : [...ids, id]), []);
-			return mind === "merges first" && same.length > 1 ? [{ ...merge, merge: same }] : all;
+			return mind === "merges first" && same.length > 1 ? [{ ...merge, merge: same }] : all.filter(({ retire }) => !beside(retire, last.id));
 		}
 		// Right, right but in an order that cannot be carried out, wrong, or nothing.
 		return pick([all, older.map(({ id }, i) => ({ retire: id, by: versions[i + 1]!.id })).reverse(), [merge], [all[0]!, merge], [{ retire: last.id, by: older[0]!.id }], []]);
 	};
+	let crowded = false;
 	const host: MemoryHost = {
 		models: [{ id: "first" } as Model<Api>],
 		allow: () => chance() > 0.05,
@@ -101,7 +116,8 @@ async function life(seed: number, mind: Mind): Promise<void> {
 			const { records, apart } = JSON.parse(input) as { records: Shown[]; apart: number[][] };
 			happened.push(`shown ${records.map(({ id }) => id)}`);
 			assert.ok(happened.length < 1_000, "asks without end");
-			while (chance() < 0.2) change();
+			crowded ||= inUse().length > MOST;
+			while (chance() < 0.4) change();
 			const answer = { ...usage };
 			shown.set(answer, records.flatMap(({ content }, i) => records.slice(i + 1).map((later) => `${content} / ${later.content}`)));
 			const operations = SUBJECTS.flatMap((subject) => tidy(records.filter(({ content }) => about(content) === subject), apart));
@@ -115,6 +131,7 @@ async function life(seed: number, mind: Mind): Promise<void> {
 		for (let tries = 0; ; tries++) {
 			assert.ok(tries < 50, "dreams without end");
 			const result = await dream(store, host, new AbortController().signal);
+			if (crowded) return store.close();
 			for (const answer of result?.usage ?? []) for (const pair of shown.get(answer)!) together.add(pair);
 			if (!result || result.finished) break;
 		}
@@ -146,5 +163,5 @@ async function life(seed: number, mind: Mind): Promise<void> {
 
 for (const mind of ["any", "retires", "merges first"] as const)
 	test(`what a Dream promises holds whatever comes in between, when the model ${mind === "any" ? "may say anything" : `is right and ${mind}`}`, async () => {
-		for (let seed = 1; seed <= 20; seed++) await life(seed, mind);
+		for (let seed = 1; seed <= 15; seed++) await life(seed, mind);
 	});

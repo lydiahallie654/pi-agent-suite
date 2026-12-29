@@ -38,7 +38,8 @@ async function start(t: TestContext, researcher: FauxResponseFactory) {
 	await (await root.submit({ type: "input", content: "look it up" }, context)).wait(context);
 	const task = async () => (await harness.inspect(context)).tasks.find((task) => task.record.kind === "suite.research")?.record;
 	const transcript = async () => (await root.entries({ order: "ascending" }, 50, undefined, context)).items.filter((entry) => entry.kind !== "pi.system");
-	return { harness, root, requests, task, transcript };
+	const killSwitch = () => writeFileSync(join(home, ".killswitch"), "");
+	return { harness, root, requests, task, transcript, killSwitch };
 }
 
 /** 直到请求被中止才结束 */
@@ -80,9 +81,10 @@ test("stopping the main conversation loses neither the research nor findings tha
 // 急停两种都会用到：abortTask() 停运行中的任务，abort() 停正在生成的子会话，而那时持有它的任务在休眠
 for (const what of ["task", "conversation"] as const)
 	test(`stopping the research ${what} leaves a note and starts nothing`, { timeout: 20_000 }, async (t) => {
-		const { harness, root, requests, task, transcript } = await start(t, hang);
+		const { harness, root, requests, task, transcript, killSwitch } = await start(t, hang);
 		await until(() => requests.some(isResearcher));
 		const { id } = (await task())!;
+		killSwitch();
 		if (what === "task") await harness.abortTask(id, context);
 		else {
 			const running = (await harness.inspect(context)).tasks.find(({ record }) => record.conversationId !== root.id)!;
@@ -101,7 +103,7 @@ for (const first of ["task", "conversation"] as const)
 		let release!: () => void;
 		const released = new Promise<void>((resolve) => (release = resolve));
 		let asked = 0;
-		const { harness, root, requests, task, transcript } = await start(t, async (...args) => (asked++ ? hang(...args) : (await released, fauxAssistantMessage("found"))));
+		const { harness, root, requests, task, killSwitch } = await start(t, async (...args) => (asked++ ? hang(...args) : (await released, fauxAssistantMessage("found"))));
 		await until(() => asked === 1);
 		await (await root.submit({ type: "input", content: "look it up" }, context)).wait(context);
 		await until(() => asked === 2);
@@ -111,6 +113,7 @@ for (const first of ["task", "conversation"] as const)
 
 		const { id } = (await task())!;
 		const before = requests.length;
+		killSwitch();
 		if (first === "conversation") await root.abort(context);
 		await harness.abortTask(id, context);
 		await harness.waitForTask(id, context);

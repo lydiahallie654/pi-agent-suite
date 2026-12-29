@@ -1,0 +1,209 @@
+// ext-governance 装进常驻进程后仍然管用；它自己的规则在 packages/ext-governance 里测。
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
+import type { TranscriptContext } from "@earendil-works/pi-ai";
+import { createModels } from "@earendil-works/pi-ai/models";
+import { type FauxResponseFactory, fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { type Conversation, InboxDoc } from "@earendil-works/pi-durable";
+import { type Daemon, startDaemon } from "./daemon.ts";
+import { changeResearch, needsApproval } from "./research.testing.ts";
+
+const limits = { timeout: 5_000 };
+
+function suiteHome(t: TestContext) {
+	const home = mkdtempSync(join(tmpdir(), "agent-governance-"));
+	t.after(() => rmSync(home, { recursive: true, force: true }));
+	return home;
+}
+
+/** 启动一次；`requests` 是这次启动后发给模型的请求 */
+async function start(t: TestContext, home: string, respond: FauxResponseFactory, yaml = "") {
+	writeFileSync(join(home, "suite.yaml"), `model: { provider: faux, modelId: faux-1 }\n${yaml}`);
+	const requests: TranscriptContext[] = [];
+	const faux = fauxProvider();
+	faux.setResponses(Array(20).fill(((request, ...rest) => (requests.push(request), respond(request, ...rest))) as FauxResponseFactory));
+	const models = createModels();
+	models.setProvider(faux.provider);
+	const daemon = await startDaemon({ home, models });
+	t.after(() => daemon.harness.close(context));
+	return { ...daemon, requests };
+}
+
+/** 直到请求被中止才结束 */
+const hang: FauxResponseFactory = (_request, options) =>
+	new Promise((_resolve, reject) => {
+		const stop = () => reject(new Error("aborted"));
+		if (options!.signal!.aborted) stop();
+		else options!.signal!.addEventListener("abort", stop);
+	});
+
+const last = (request: TranscriptContext) => JSON.stringify(request.messages.at(-1)!);
+const call = (name: string, args: Record<string, string>) => fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
+const transcript = async (conversation: Conversation) => (await conversation.entries({ order: "ascending" }, 50, undefined, context)).items.map((entry) => JSON.stringify(entry));
+const until = async (done: () => unknown) => {
+	while (!(await done())) await sleep(10);
+};
+const idle = ({ harness }: Daemon) => until(async () => (await harness.inspect(context)).tasks.length === 0);
+
+/** 返回日志 */
+function researchNeedsApproval(t: TestContext) {
+	changeResearch(needsApproval);
+	t.after(() => changeResearch());
+	return t.mock.method(console, "log", () => {});
+}
+
+test("a freeze stops the main conversation and a research at once, starts nothing for findings already queued, and holds until the thaw", limits, async (t) => {
+	const home = suiteHome(t);
+	let find!: () => void;
+	const found = new Promise<void>((resolve) => (find = resolve));
+	const respond: FauxResponseFactory = async (request, ...rest) => {
+		const message = last(request);
+		if (/Background research|Research started|ran\\n/.test(message)) return fauxAssistantMessage("ok");
+		if (message.includes("look up ")) return call("research", { question: message.includes("Pi") ? "What is Pi?" : "What is Tau?" });
+		if (message.includes("What is Pi?")) return await found, fauxAssistantMessage("Pi is a runtime");
+		if (message.includes("run it")) return call("bash", { command: "echo ran" });
+		return hang(request, ...rest);
+	};
+	const { harness, root, governance, requests } = await start(t, home, respond);
+	const asked = (text: string) => until(() => requests.some((request) => last(request).includes(text)));
+	for (const topic of ["Pi", "Tau"]) await (await root.submit({ type: "input", content: `look up ${topic}` }, context)).wait(context);
+	await root.submit({ type: "input", content: "think" }, context);
+	await asked("think");
+	await asked("What is Tau?");
+	find();
+	await until(async () => (await harness.snapshot(InboxDoc, root.id, context))?.items.length);
+
+	const before = requests.length;
+	await governance!.freeze(harness, context);
+	assert.deepEqual((await harness.inspect(context)).tasks, []);
+	assert.equal(requests.length, before);
+	await harness.close(context);
+
+	const second = await start(t, home, respond);
+	assert.equal(second.governance!.isFrozen(), true);
+	await idle(second);
+	assert.equal(second.requests.length, 0);
+	await second.governance!.unfreeze(second.harness, context);
+	await (await second.root.submit({ type: "input", content: "run it" }, context)).wait(context);
+	const entries = await transcript(second.root);
+	for (const once of ["Pi is a runtime", "stopped before it finished", '"text":"ran']) assert.equal(entries.filter((entry) => entry.includes(once)).length, 1, once);
+});
+
+test("a start under the kill switch stops what the last process left, instead of resuming it", limits, async (t) => {
+	const home = suiteHome(t);
+	const first = await start(t, home, hang);
+	await first.root.submit({ type: "input", content: "think" }, context);
+	await until(() => first.requests.length);
+	await first.harness.close(context);
+	writeFileSync(join(home, ".killswitch"), "");
+	const second = await start(t, home, hang);
+	assert.deepEqual((await second.harness.inspect(context)).tasks, []);
+	assert.equal(second.requests.length, 0);
+});
+
+test("findings that arrive under the kill switch start nothing, and are there after the thaw", limits, async (t) => {
+	const home = suiteHome(t);
+	const daemon = await start(t, home, (request) => {
+		if (last(request).includes("look it up")) return call("research", { question: "What is Pi?" });
+		if (!last(request).includes('"content":"What is Pi?')) return fauxAssistantMessage("ok");
+		writeFileSync(join(home, ".killswitch"), "");
+		return fauxAssistantMessage("Pi is a runtime");
+	});
+	await daemon.root.submit({ type: "input", content: "look it up" }, context);
+	await idle(daemon);
+	assert.ok(!daemon.requests.some((request) => last(request).includes("Background research")));
+	await daemon.governance!.unfreeze(daemon.harness, context);
+	await (await daemon.root.submit({ type: "input", content: "hello" }, context)).wait(context);
+	assert.match(JSON.stringify(daemon.requests.at(-1)!.messages), /Pi is a runtime.*hello/);
+});
+
+test("a research session is under the same kill switch", limits, async (t) => {
+	const home = suiteHome(t);
+	const daemon = await start(t, home, (request) => {
+		if (last(request).includes("look it up")) return call("research", { question: "What is Pi?" });
+		if (last(request).includes("Background research") || last(request).includes("Research started")) return fauxAssistantMessage("ok");
+		if (!last(request).includes("What is Pi?")) return fauxAssistantMessage("ok");
+		writeFileSync(join(home, ".killswitch"), ""); // 子会话已经在跑
+		return call("web_fetch", { url: "http://127.0.0.1:1/" });
+	});
+	await daemon.root.submit({ type: "input", content: "look it up" }, context);
+	await idle(daemon);
+	assert.ok(daemon.requests.some((request) => last(request).includes("web_fetch") && last(request).includes("Suite frozen")));
+});
+
+test("a call that needs approval is logged, and waits through a freeze that stops a research, and through restarts, to run once", limits, async (t) => {
+	const log = researchNeedsApproval(t);
+	const home = suiteHome(t);
+	const respond: FauxResponseFactory = (request, ...rest) => {
+		if (last(request).includes("look up ")) return call("research", { question: last(request).includes("Pi") ? "What is Pi?" : "What is Tau?" });
+		if (last(request).includes('"content":"What is Pi?')) return hang(request, ...rest);
+		return fauxAssistantMessage("found");
+	};
+	const first = await start(t, home, respond);
+	const pending = async ({ governance, harness }: Daemon) => (await governance!.pending(harness, context))[0];
+	await first.root.submit({ type: "input", content: "look up Pi" }, context);
+	await until(() => pending(first));
+	await first.governance!.decide(first.harness, { ...(await pending(first)), allow: true }, context);
+	await until(() => first.requests.some((request) => last(request).includes('"content":"What is Pi?')));
+	await first.root.submit({ type: "input", content: "look up Tau" }, context);
+	await until(() => log.mock.callCount() === 2);
+	assert.match(String(log.mock.calls[1].arguments), /^approval pending,.*"preview":"What is Tau\?"/);
+	const request = await pending(first);
+	assert.deepEqual(await first.governance!.freeze(first.harness, context), { cancelled: [] });
+	assert.deepEqual((await first.harness.inspect(context)).tasks.filter(({ record }) => record.kind === "suite.research"), []);
+	await first.harness.close(context);
+
+	const second = await start(t, home, respond);
+	await second.governance!.unfreeze(second.harness, context);
+	await second.harness.close(context);
+
+	const third = await start(t, home, respond);
+	await until(() => !third.harness.wake().active); // 重启后拦截会重跑一遍，不能再通知一次
+	assert.equal(second.requests.length + third.requests.length, 0);
+	assert.deepEqual(await pending(third), request);
+	await third.governance!.decide(third.harness, { ...request, allow: true }, context);
+	await idle(third);
+	const entries = await transcript(third.root);
+	assert.equal(entries.filter((entry) => entry.includes("Background research") && entry.includes("found")).length, 1);
+	assert.equal(entries.filter((entry) => entry.includes("stopped before it finished")).length, 1);
+	assert.equal(log.mock.callCount(), 2);
+});
+
+test("a start under the kill switch says which waiting calls it cancelled with a busy conversation", limits, async (t) => {
+	const log = researchNeedsApproval(t);
+	const home = suiteHome(t);
+	const both = [fauxToolCall("research", { question: "What is Pi?" }), fauxToolCall("bash", { command: "touch started; sleep 30" })];
+	const first = await start(t, home, () => fauxAssistantMessage(both, { stopReason: "toolUse" }));
+	await first.root.submit({ type: "input", content: "go" }, context);
+	await until(() => log.mock.callCount() && existsSync(join(home, "workspace", "started")));
+	await first.harness.close(context);
+	writeFileSync(join(home, ".killswitch"), "");
+	const second = await start(t, home, hang);
+	assert.deepEqual((await second.harness.inspect(context)).tasks, []);
+	assert.deepEqual(log.mock.calls.map((call) => call.arguments[0]), ["approval pending", "approval cancelled"]);
+	assert.match(String(log.mock.calls[1].arguments[1]), /"preview":"What is Pi\?"/);
+});
+
+test("suite.yaml can leave ext-governance out, also while a research that had it is running", limits, async (t) => {
+	const home = suiteHome(t);
+	const first = await start(t, home, (request, ...rest) => {
+		if (last(request).includes("look it up")) return call("research", { question: "What is Pi?" });
+		return last(request).includes("Research started") ? fauxAssistantMessage("ok") : hang(request, ...rest);
+	});
+	const names = async ({ root }: Daemon) => (await root.agent(context)).extensions.map(({ name }) => name);
+	assert.equal((await names(first)).at(-1), "ext-governance");
+	await (await first.root.submit({ type: "input", content: "look it up" }, context)).wait(context);
+	await until(() => first.requests.some((request) => last(request).includes("What is Pi?")));
+	await first.harness.close(context);
+
+	const second = await start(t, home, () => fauxAssistantMessage("found"), "extensions: []\n");
+	assert.equal(second.governance, undefined);
+	assert.ok(!(await names(second)).includes("ext-governance"));
+	await idle(second);
+	assert.match((await transcript(second.root)).find((entry) => entry.includes("Background research"))!, /found/);
+});
